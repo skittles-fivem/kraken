@@ -1,8 +1,10 @@
 //! SMB2 messages on one TCP connection (direct TCP: a 4-byte length, then the message).
 
 use crate::{Entry, ntlm};
+use aes::Aes128;
+use cmac::Cmac;
 use hmac::{Hmac, KeyInit, Mac};
-use sha2::Sha256;
+use sha2::{Digest, Sha256, Sha512};
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
 
@@ -28,6 +30,10 @@ const READ_MAX: usize = 1 << 20;
 /// kraken-mount: so many reads or writes of one call are under way at once, or the line stands idle for a round trip
 /// after each.
 const PIPE: usize = 4;
+/// kraken-mount: the dialects offered: 2.0.2, 2.1, 3.0, 3.0.2, 3.1.1.
+const DIALECTS: [u16; 5] = [0x0202, 0x0210, 0x0300, 0x0302, SMB311];
+const SMB311: u16 = 0x0311;
+const SIGNED: u32 = 8;
 
 /// How [`Conn::create`] opens a path; `Delete`/`DeleteDir` delete when closed.
 #[derive(Clone, Copy)]
@@ -117,6 +123,9 @@ pub(crate) struct Conn {
     max_read: usize,
     max_write: usize,
     sign_required: bool,
+    /// kraken-mount: SMB 3.1.1's running hash of the negotiate and session setup messages; both sides derive the
+    /// signing key from it, so a message changed on the way (a downgrade) fails the login.
+    preauth: Option<[u8; 64]>,
     /// kraken-mount: an I/O error left the stream who knows where: every later call fails at once.
     broken: bool,
 }
@@ -167,7 +176,14 @@ impl Conn {
             max_read: 65536,
             max_write: 65536,
             sign_required: false,
+            preauth: Some([0; 64]),
             broken: false,
+        }
+    }
+
+    fn hash(&mut self, msg: &[u8]) {
+        if let Some(h) = &mut self.preauth {
+            *h = Sha512::new().chain_update(&h[..]).chain_update(msg).finalize().into();
         }
     }
 
@@ -201,8 +217,10 @@ impl Conn {
         m.extend_from_slice(&0u32.to_le_bytes());
         m.extend_from_slice(&r.cmd.to_le_bytes());
         m.extend_from_slice(&64u16.to_le_bytes()); // credits asked for
-        let sign = self.sign_key.is_some() && r.cmd != SESSION_SETUP;
-        m.extend_from_slice(&(if sign { 8u32 } else { 0 }).to_le_bytes());
+        // SMB 3.1.1 wants the tree connect signed always (MS-SMB2 3.2.4.1.1).
+        let wanted = self.sign_required || (self.dialect == SMB311 && r.cmd == TREE_CONNECT);
+        let key = self.sign_key.filter(|_| wanted && r.cmd != SESSION_SETUP);
+        m.extend_from_slice(&(if key.is_some() { SIGNED } else { 0 }).to_le_bytes());
         m.extend_from_slice(&0u32.to_le_bytes());
         m.extend_from_slice(&id.to_le_bytes());
         m.extend_from_slice(&0xFEFFu32.to_le_bytes());
@@ -210,11 +228,11 @@ impl Conn {
         m.extend_from_slice(&self.session.to_le_bytes());
         m.extend_from_slice(&[0; 16]);
         m.extend_from_slice(&r.body);
-        if let (true, Some(key)) = (sign, self.sign_key) {
-            let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(&key).expect("16-byte key");
-            mac.update(&m);
-            m[48..64].copy_from_slice(&mac.finalize().into_bytes()[..16]);
+        if let Some(key) = key {
+            let mac = signature(self.dialect, &key, &m);
+            m[48..64].copy_from_slice(&mac);
         }
+        self.hash(&m);
         let len = u32::try_from(m.len()).map_err(|_| bad("a request too large"))?;
         self.line(|c| {
             c.tcp.write_all(&len.to_be_bytes())?;
@@ -310,15 +328,17 @@ impl Conn {
     pub(crate) fn negotiate(&mut self) -> io::Result<()> {
         let r = self.send(Conn::negotiate_req()?)?;
         if r.status != 0 {
-            return Err(status_error(
-                r.status,
-                "negotiate (the server may need SMB 3)",
-            ));
+            return Err(status_error(r.status, "negotiate"));
         }
         self.sign_required = r.u16(2) & 2 != 0;
         self.dialect = r.u16(4) as u16;
-        if !matches!(self.dialect, 0x0202 | 0x0210) {
+        if !DIALECTS.contains(&self.dialect) {
             return Err(bad("the server chose a dialect we didn't offer"));
+        }
+        if self.dialect == SMB311 {
+            self.hash(&r.msg);
+        } else {
+            self.preauth = None;
         }
         self.large_mtu = self.dialect >= 0x0210 && r.u32(24) & 4 != 0;
         let cap = |max: u32| {
@@ -341,16 +361,28 @@ impl Conn {
     pub(crate) fn negotiate_req() -> io::Result<Req> {
         let mut b = Vec::new();
         b.extend_from_slice(&36u16.to_le_bytes());
-        b.extend_from_slice(&2u16.to_le_bytes()); // dialect count
+        b.extend_from_slice(&(DIALECTS.len() as u16).to_le_bytes());
         b.extend_from_slice(&1u16.to_le_bytes()); // signing enabled
         b.extend_from_slice(&0u16.to_le_bytes());
         b.extend_from_slice(&4u32.to_le_bytes()); // large MTU
         let mut guid = [0u8; 16];
         getrandom::fill(&mut guid).map_err(|e| io::Error::other(e.to_string()))?;
         b.extend_from_slice(&guid);
-        b.extend_from_slice(&0u64.to_le_bytes());
-        b.extend_from_slice(&0x0202u16.to_le_bytes());
-        b.extend_from_slice(&0x0210u16.to_le_bytes());
+        // SMB 3.1.1's one context, which every such client must send: the hash (SHA-512) and a salt. No context for
+        // encryption or signing: none of the first, AES-CMAC for the second.
+        let contexts = (64 + 36 + 2 * DIALECTS.len()).next_multiple_of(8);
+        b.extend_from_slice(&(contexts as u32).to_le_bytes());
+        b.extend_from_slice(&1u32.to_le_bytes()); // context count, reserved
+        for d in DIALECTS {
+            b.extend_from_slice(&d.to_le_bytes());
+        }
+        b.resize(contexts - 64, 0);
+        for v in [1u16, 38, 0, 0, 1, 32, 1] {
+            b.extend_from_slice(&v.to_le_bytes()); // type, length, reserved (4), hash count, salt length, SHA-512
+        }
+        let mut salt = [0u8; 32];
+        getrandom::fill(&mut salt).map_err(|e| io::Error::other(e.to_string()))?;
+        b.extend_from_slice(&salt);
         Ok(Req {
             cmd: NEGOTIATE,
             tree: 0,
@@ -364,18 +396,41 @@ impl Conn {
         if r.status != MORE_PROCESSING {
             return Err(status_error(r.status, "log in"));
         }
+        self.hash(&r.msg);
         self.session = u64::from_le_bytes(r.head[40..48].try_into().unwrap());
         let challenge = r.data(r.u16(4), r.u16(6), 8)?.to_vec();
         let (token, key) = ntlm::authenticate(&challenge, user, pass)?;
         let r = self.setup(&token)?;
+        // The hash stops before this last reply; nothing after it is hashed.
+        let preauth = self.preauth.take();
         if r.status != 0 {
-            return Err(status_error(r.status, "log in"));
+            return Err(self.refused(r.status, "log in"));
+        }
+        if r.u16(2) & 4 != 0 {
+            return Err(io::Error::new(io::ErrorKind::Unsupported, "SMB: the server requires encryption, which Kraken doesn't have"));
         }
         let guest = r.u16(2) & 3 != 0; // IS_GUEST or IS_NULL
-        if !guest && self.sign_required {
-            self.sign_key = key;
+        let Some(key) = key.filter(|_| !guest) else { return Ok(()) };
+        let key = signing_key(self.dialect, &key, preauth.as_ref());
+        if self.dialect == SMB311 {
+            let mut m = r.msg;
+            let theirs: [u8; 16] = m[48..64].try_into().unwrap();
+            m[48..64].fill(0);
+            let flags = u32::from_le_bytes(m[16..20].try_into().unwrap());
+            if flags & SIGNED == 0 || signature(self.dialect, &key, &m) != theirs {
+                return Err(io::Error::new(io::ErrorKind::PermissionDenied, "SMB: the server's login reply isn't signed as it should be"));
+            }
         }
+        self.sign_key = Some(key);
         Ok(())
+    }
+
+    /// A server or share that insists on encryption turns even the right password away with "access denied".
+    fn refused(&self, status: u32, what: &str) -> io::Error {
+        if status == 0xC000_0022 && self.dialect >= 0x0300 {
+            return status_error(status, &format!("{what} (does the server require encryption? Kraken has none)"));
+        }
+        status_error(status, what)
     }
 
     fn setup(&mut self, token: &[u8]) -> io::Result<Resp> {
@@ -407,10 +462,39 @@ impl Conn {
             charge: 1,
         })?;
         if r.status != 0 {
-            return Err(status_error(r.status, unc));
+            return Err(self.refused(r.status, unc));
         }
         Ok(u32::from_le_bytes(r.head[36..40].try_into().unwrap()))
     }
+}
+
+/// kraken-mount: HMAC-SHA256 up to SMB 2.1, AES-128-CMAC from 3.0 on; `m` with a zero signature field.
+fn signature(dialect: u16, key: &[u8; 16], m: &[u8]) -> [u8; 16] {
+    if dialect >= 0x0300 {
+        let mut mac = <Cmac<Aes128> as KeyInit>::new_from_slice(key).expect("16-byte key");
+        mac.update(m);
+        return mac.finalize().into_bytes().into();
+    }
+    hmac_sha256(key, &[m])
+}
+
+/// kraken-mount: the login's session key itself up to SMB 2.1, a key derived from it (SP800-108, MS-SMB2 3.1.4.2) after.
+fn signing_key(dialect: u16, session: &[u8; 16], preauth: Option<&[u8; 64]>) -> [u8; 16] {
+    let (label, context): (&[u8], &[u8]) = match preauth {
+        _ if dialect < 0x0300 => return *session,
+        Some(h) if dialect == SMB311 => (b"SMBSigningKey\0", h),
+        _ => (b"SMB2AESCMAC\0", b"SmbSign\0"),
+    };
+    hmac_sha256(session, &[&1u32.to_be_bytes(), label, &[0], context, &128u32.to_be_bytes()])
+}
+
+/// The first 16 bytes.
+fn hmac_sha256(key: &[u8; 16], parts: &[&[u8]]) -> [u8; 16] {
+    let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(key).expect("16-byte key");
+    for p in parts {
+        mac.update(p);
+    }
+    mac.finalize().into_bytes()[..16].try_into().unwrap()
 }
 
 fn filetime_to_unix(ft: u64) -> i64 {

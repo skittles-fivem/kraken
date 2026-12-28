@@ -80,6 +80,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "cmac"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ac78aa94ce13e432b332a4d1bf2eff167d3a2520188ee05b337180a42fd2e62e"
+dependencies = [
+ "cipher",
+ "dbl",
+ "digest",
+]
+
+[[package]]
 name = "cmov"
 version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -166,6 +177,15 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "dbl"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f0d7a944e61df464668c5f51f56cc667396a8821434273112948ea0b66e405d7"
+dependencies = [
+ "hybrid-array",
 ]
 
 [[package]]
@@ -281,7 +301,7 @@ dependencies = [
 
 [[package]]
 name = "kraken-mount"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "kraken-mount-pkg",
  "libc",
@@ -423,6 +443,8 @@ dependencies = [
 name = "ps5-dump-forge-smb"
 version = "0.7.1"
 dependencies = [
+ "aes",
+ "cmac",
  "getrandom",
  "hmac",
  "md-5",

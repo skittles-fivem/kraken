@@ -762,6 +762,38 @@ fn signed_connection() {
     assert!(same(&src, &nas.games().join("back.exfat")));
 }
 
+/// Servers that take only one SMB version (3 alone is TrueNAS with Minimum Protocol SMB3), with and without signing.
+#[test]
+fn every_smb_version() {
+    for version in ["SMB2_02", "SMB2_10", "SMB3_00", "SMB3_02", "SMB3_11"] {
+        for signing in ["auto", "mandatory"] {
+            let conf = format!("server min protocol = {version}\nserver max protocol = {version}\nserver signing = {signing}");
+            let Some(nas) = Nas::with(&conf) else { return };
+            let (a, b, c) = (nas.games().join("a.exfat"), Path::new(LIB).join("a.exfat"), nas.games().join("b.exfat"));
+            noise(&a, 20 * MB + 7);
+            store::rescan("n1");
+            assert_eq!(wait("the image to be listed", 20, || image("a.exfat")).size, 20 * MB + 7);
+            let (ok, s) = finish(begin(&format!("{NET}/a.exfat"), &format!("{LIB}/a.exfat")), 60);
+            assert!(ok && same(&a, &b), "{version} {signing}: {s}");
+            let (ok, s) = finish(begin(&format!("{LIB}/a.exfat"), &format!("{NET}/b.exfat")), 60);
+            assert!(ok && same(&a, &c), "{version} {signing}: {s}");
+        }
+    }
+}
+
+/// Encryption is not there: the storage says so.
+#[test]
+fn a_server_that_insists_on_encryption_is_named() {
+    for section in ["global", "sub"] {
+        let Some(mut nas) = Nas::start() else { return };
+        nas.reconf(section, "server smb encrypt = required");
+        wait("the storage to say why", 60, || {
+            store::refresh();
+            store::image_storages()[0]["error"].as_str()?.contains("encryption").then_some(())
+        });
+    }
+}
+
 /// The Files tab's own copies and moves with a storage are as they were.
 #[test]
 fn files_tab_jobs_still_work() {

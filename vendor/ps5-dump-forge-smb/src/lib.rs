@@ -1,6 +1,6 @@
-//! A small blocking SMB2 client (MS-SMB2 2.0.2/2.1, NTLMv2 or guest, signing when required).
+//! A small blocking SMB2 client (MS-SMB2 2.0.2 to 3.1.1, NTLMv2 or guest, signing when required).
 //! One TCP connection per [`Session`], one call at a time (kraken-mount: a large read or write is several requests under way).
-//! ponytail: no SMB 3.x, encryption, DFS or reconnect; responses' signatures are not checked.
+//! ponytail: no encryption, DFS or reconnect; responses' signatures are not checked, but SMB 3.1.1's login.
 
 mod ntlm;
 mod rpc;

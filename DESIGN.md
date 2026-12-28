@@ -991,7 +991,7 @@ package scan use; a local absolute path goes to std::fs through the same calls.
 - Sessions: one cached per storage. A connection-class error (reset, aborted, broken pipe, EOF, timeout, would block, not connected)
   drops that session (by identity, so a late error of an old one keeps a newer); the next call reconnects. A storage
   found offline in the last 30 s fails a web request at once instead of waiting on the dead server.
-- SMB (ps5-dump-forge-smb, SMB2 2.0.2/2.1, guest without a user): root = the shares, `<share>/<path>`, rename inside one
+- SMB (ps5-dump-forge-smb, SMB 2.0.2 to 3.1.1 without encryption, guest without a user): root = the shares, `<share>/<path>`, rename inside one
   share. FTP (ps5-dump-forge-ftp, plain FTP, EPSV): reads by REST+RETR on the shared control connection, an upload on its
   own; no free space. NFS (ps5-dump-forge-nfs, v4.1 then v3): root = the exports as a folder tree (`/srv/nfs` shows as
   `srv` > `nfs`), or the server's tree when it exports `/`.
@@ -1095,7 +1095,9 @@ mounted, registered or changed.
   that is not kept leaves the list once the part is renamed or gone for sure; `files::sweep` (the `netfs` thread, every 30 s) removes the
   parts that could not be removed, when their storage is online or their drive mounted. It removes only names
   of the form above; a forgotten storage's parts are dropped from the record and stay there.
-- SMB client: `vendor/ps5-dump-forge-smb`, the pinned commit's crate plus `open_write` (see its `Cargo.toml`). A read or write of 4 MiB goes as
+- SMB client: `vendor/ps5-dump-forge-smb`, the pinned commit's crate plus `open_write` (see its `Cargo.toml`). It offers every dialect from 2.0.2 to
+  3.1.1 and takes what the server picks; from 3.0 on it signs with AES-CMAC (when the server requires it; the 3.1.1 tree connect always), and a 3.1.1 login
+  reply with a wrong signature is refused. No encryption: a server that requires it is named in the storage's error. A read or write of 4 MiB goes as
   up to 4 requests of 1 MiB at once, never more than the server's credits; their replies may come in any order, all are read also after an error, and only what was moved
   without a gap counts. After an I/O error the connection answers every later call at once with NotConnected, so one dead line costs one 30 s wait.
 - Queue (`netimg::Queue`, `netqueue.rs`; what is copied where tells `State` through `netqueue::Site`): a copy asked for while any file job runs, or while others wait, is queued

@@ -219,6 +219,15 @@ impl Nas {
         self.line.ended.store(self.line.cuts.load(SeqCst), SeqCst);
     }
 
+    /// The server starts again with `conf` in that section of its settings.
+    pub fn reconf(&mut self, section: &str, conf: &str) {
+        self.kill();
+        let p = self.dir.join("smb.conf");
+        let old = std::fs::read_to_string(&p).unwrap();
+        std::fs::write(&p, old.replacen(&format!("[{section}]\n"), &format!("[{section}]\n{conf}\n"), 1)).unwrap();
+        self.up();
+    }
+
     /// Starts smbd (again).
     pub fn up(&mut self) {
         let log = std::fs::File::create(self.dir.join("smbd.out")).unwrap();

@@ -144,7 +144,7 @@ new copy takes over. Close the running game first.
 ## Network storages and NTFS drives
 
 Add a storage on the Storage screen's Network tab. SMB, FTP and NFS need the address; SMB and FTP also take a user
-and password (SMB without one logs in as guest). A Dump Forge on a PC or another console is paired instead: Kraken
+and password (SMB without one logs in as guest; SMB 2 and 3 work, encrypted SMB does not). A Dump Forge on a PC or another console is paired instead: Kraken
 Mount asks, and you allow it in Dump Forge once both show the same six-digit number. Storages connect in the
 background when Kraken Mount starts. Their files show in the Files tab, where you can copy and move between them and
 the console's drives, and a storage's packages folder adds its packages to the Install tab. The storages and their
