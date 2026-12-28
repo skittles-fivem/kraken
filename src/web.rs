@@ -876,6 +876,7 @@ fn route(state: &Arc<State>, head: &str, body: &[u8], loopback: bool) -> Reply {
             Err(e) => reply(502, "text/plain", e),
         },
         ("POST", "/api/self_update") => self_update(state, body),
+        ("POST", "/api/check_update") => check_update(),
         // A newer copy taking over the port (loopback, empty body) or the UI's Shut down (body
         // "shutdown", from any host, as Dump Forge's Stop).
         ("POST", "/api/quit") if (loopback || body == b"shutdown") && state.paused() => {
@@ -1077,7 +1078,15 @@ fn post_settings(state: &Arc<State>, body: &[u8]) -> Reply {
     no_content()
 }
 
-/// POST /api/self_update, body `{"version":"<tag>"}`: downloads the newer release found at start
+/// POST /api/check_update: asks GitHub now. 200 `{"update":{version,size}|null}`, 502 when it can't be asked.
+fn check_update() -> Reply {
+    match crate::update::check(1) {
+        Ok(()) => reply(200, "application/json", serde_json::json!({"update": crate::update::available()}).to_string()),
+        Err(e) => reply(502, "text/plain", e),
+    }
+}
+
+/// POST /api/self_update, body `{"version":"<tag>"}`: downloads the newer release last found
 /// and sends it to elfldr; the new copy then takes over the port. 200 `{}`, else update::install's code.
 fn self_update(state: &State, body: &[u8]) -> Reply {
     let v: Option<serde_json::Value> = serde_json::from_slice(body).ok();

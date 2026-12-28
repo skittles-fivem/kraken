@@ -1,4 +1,4 @@
-//! Self-update: the latest release is checked once per start; on request from the web UI it is
+//! Self-update: the latest release is checked at start, every hour and on request; when asked from the web UI it is
 //! downloaded and sent to elfldr, and the new copy takes the web port over (web::take_port).
 
 use crate::{get_retry, is_module, newer, parse_release, Release};
@@ -14,7 +14,7 @@ const MAX: usize = 32 << 20;
 const ELFLDR: ([u8; 4], u16) = ([127, 0, 0, 1], 9021);
 const RUNNING: &str = env!("CARGO_PKG_VERSION");
 
-/// The installable newer release found at start, None until (or unless) one is found.
+/// The installable newer release last found, None until (or unless) one is found.
 static LATEST: Mutex<Option<Release>> = Mutex::new(None);
 /// One install at a time.
 static UPDATING: AtomicBool = AtomicBool::new(false);
@@ -37,19 +37,29 @@ fn keep(rel: Release, running: &str) -> Option<Release> {
     (newer(Some(&rel.tag), Some(running)) && rel.size > 0).then_some(rel)
 }
 
-/// Background check of the latest release: up to 3 tries 20 s apart, once per start.
-pub fn spawn_check() {
-    std::thread::spawn(|| {
-        let r = get_retry("update", RELEASE_URL, 1 << 20, 3)
-            .map_err(|e| format!("GET {RELEASE_URL}: {e}"))
-            .and_then(|b| parse_release(&b, ASSET).map_err(|e| format!("{RELEASE_URL}: {e}")));
-        match r {
-            Ok(rel) => {
-                log!("update: latest {} (running {RUNNING})", rel.tag);
-                *LATEST.lock().unwrap() = keep(rel, RUNNING);
-            }
-            Err(e) => log!("update: {e}"),
+/// Asks for the latest release, in up to `attempts` tries 20 s apart. After an error the release found before stays.
+pub fn check(attempts: u32) -> Result<(), String> {
+    let r = get_retry("update", RELEASE_URL, 1 << 20, attempts)
+        .map_err(|e| format!("GET {RELEASE_URL}: {e}"))
+        .and_then(|b| parse_release(&b, ASSET).map_err(|e| format!("{RELEASE_URL}: {e}")));
+    match r {
+        Ok(rel) => {
+            log!("update: latest {} (running {RUNNING})", rel.tag);
+            *LATEST.lock().unwrap() = keep(rel, RUNNING);
+            Ok(())
         }
+        Err(e) => {
+            log!("update: {e}");
+            Err(e)
+        }
+    }
+}
+
+/// Background check at start and every hour after, so the web UI shows a release that came out since.
+pub fn spawn_check() {
+    std::thread::spawn(|| loop {
+        let _ = check(3);
+        std::thread::sleep(Duration::from_secs(3600));
     });
 }
 
@@ -58,13 +68,13 @@ pub fn available() -> Option<serde_json::Value> {
     LATEST.lock().unwrap().as_ref().map(|r| serde_json::json!({"version": r.tag, "size": r.size}))
 }
 
-/// Downloads release `version` (the one found at start) and sends it to elfldr. `paused`: a game
+/// Downloads release `version` (the one last found) and sends it to elfldr. `paused`: a game
 /// runs (asked before the download and before the send); `pass_idle`: no scan pass holds State::work.
 /// Err: 400 not the found release, 409 game/update/scan running, 503 elfldr silent, 502 download or send failed.
 pub fn install(version: &str, paused: &dyn Fn() -> bool, pass_idle: &dyn Fn() -> bool) -> Result<(), (u16, String)> {
     let rel = LATEST.lock().unwrap().as_ref().map(|r| Release { tag: r.tag.clone(), url: r.url.clone(), size: r.size });
     let Some(rel) = rel.filter(|r| r.tag == version) else {
-        return Err((400, format!("{version} is not the newer release found at start")));
+        return Err((400, format!("{version} is not the newer release found last; try again")));
     };
     if paused() {
         return Err((409, "a game, install or file job is running: finish it first".into()));

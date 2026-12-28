@@ -530,11 +530,11 @@ loop (fakelib refresh); one update runs at a time. Settings has "Update ampr-emu
 installed; a hand-placed file is first moved to `/data/krakenmount/libSceAmpr.sprx.hand` (one backup,
 outside `ampr/`). HTTPS goes through the console's sceHttp/sceSsl with 4 built-in root CAs
 (from SMP).
-Self-update (`src/update.rs`): always on, no setting, once per start, on its own thread: GET
+Self-update (`src/update.rs`): always on, no setting, at start and every hour after, on its own thread, and at once by `POST /api/check_update` (Settings: "Check for updates"): GET
 `https://api.github.com/repos/skittles-fivem/kraken/releases/latest` (`main::get_retry`, 3 tries 20 s apart, max 1 MiB;
 `main::parse_release` with asset `kraken-mount.elf`), logged `update: latest <tag> (running <v>)` or `update: <error>`
 (no such asset is an error). The release is kept for `/api/state` `update` and `POST /api/self_update` only when its
-`tag_name` is newer than `CARGO_PKG_VERSION` (`main::newer`) and the asset size is > 0.
+`tag_name` is newer than `CARGO_PKG_VERSION` (`main::newer`) and the asset size is > 0; a check that fails leaves the one found before.
 Scanning off: `POST /api/scanning` body `off` (the Settings switch "Disable scanning") sets `State::scan_off`, and the
 loop idles before it takes `work`: no scan/build/register/purge, what is registered and mounted stays, requests stay
 queued; body `on` wakes it. No pass also means no `/system_ex/app` remount after a USB replug or rest mode (the
@@ -1388,7 +1388,8 @@ pub(crate) fn get_retry(prefix: &str, url: &str, max: usize, attempts: u32) -> R
 pub(crate) fn is_module(b: &[u8]) -> bool;                         // ELF or SELF magic
 
 // update.rs (self-update, see Flow "Self-update" and Web API /api/self_update)
-pub fn spawn_check();                                              // the start-up release check thread
+pub fn spawn_check();                                              // the release check thread: at start, then hourly
+pub fn check(attempts: u32) -> Result<(), String>;                 // the same check now (/api/check_update)
 pub fn holding() -> bool;                                          // an install in flight or sent < 90 s ago: no scan pass
 pub fn available() -> Option<serde_json::Value>;                   // {version, size} of the newer release, None when none
 pub fn install(version: &str, paused: &dyn Fn() -> bool, pass_idle: &dyn Fn() -> bool) -> Result<(), (u16, String)>; // download + send to elfldr; paused asked before both; Err = (HTTP status, text)
@@ -1514,8 +1515,9 @@ answers, and two copies would scan at once. The install fails and its marker mea
   while `inject_ampr` is off. As `/api/playgo` (`change_settings`), logs `<TID>: ampr-emu-ng on|off` when it
   changed, 204; 404 for an invalid or absent library title, 400 for any other body, 409 for any other title
   (pkg, zstd or LZ4 folder) and for `off` on an install whose `app.pkg` carries its own ampr emulator (`ng_forced`).
+- `POST /api/check_update` -> `update::check` with one try: 200 `{"update": {version, size} | null}`, 502 + text when GitHub can't be asked or its answer is no release.
 - `POST /api/self_update`, body `{"version":"<tag>"}` -> `update::install`: 200 `{}` once the ELF is downloaded
-  and sent to elfldr; 400 for a missing version or one that is not the newer release found at start; 409 while an install runs or is queued, while a Files job runs, while network copies are queued (a restart would forget them), while a scan pass still holds `State::work` after a minute (waited for once the hold below is set: the update shows up during the first scan; the soft pass holds off as well), while
+  and sent to elfldr; 400 for a missing version or one that is not the newer release found last; 409 while an install runs or is queued, while a Files job runs, while network copies are queued (a restart would forget them), while a scan pass still holds `State::work` after a minute (waited for once the hold below is set: the update shows up during the first scan; the soft pass holds off as well), while
   a game runs (checked before the download, and with an install or a Files job again before the send: the new copy's `take_port` would be refused) or another update runs or was sent less than 90 s ago; 503 when elfldr does not
   answer on 127.0.0.1:9021 (1 s connect probe before the download, closed at once); 502 + text when the asset
   is over 32 MiB, the download fails (one try), its length is not the asset size or it is not ELF/SELF

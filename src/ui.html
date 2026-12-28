@@ -1720,6 +1720,9 @@ html.kbd .sheet button.primary:focus { background: var(--accent); border-color: 
     <h2 data-i18n="settings">Settings</h2>
     <div class="msg" id="smsg" role="status" aria-live="polite"></div>
   </div>
+  <section class="group" aria-labelledby="updver">
+    <div class="row"><span><span class="lbl" id="updver">Kraken Mount</span><span class="hint" id="updmsg" role="status"></span></span><button id="updcheck" type="button">Check for updates</button></div>
+  </section>
   <section class="group appear" aria-labelledby="g-appearance">
     <div class="appear-main">
     <h3 id="g-appearance" data-i18n="gAppearance">Appearance</h3>
@@ -4788,6 +4791,18 @@ function renderUpdate() {
   setText($('update-go'), t(upd.error ? 'updRetry' : 'updNow'));
   setText($('update-later'), t(upd.error ? 'close' : 'updLater'));
   $('update-go').hidden = $('update-later').hidden = upd.busy;
+  // Settings' row: the same, and a check on request.
+  var found = !!(u && u.version);
+  setText($('updver'), 'Kraken Mount' + (state && state.version ? ' ' + state.version : ''));
+  live($('updmsg'), function () {
+    if (updAsk.busy) return t('updChecking');
+    if (updAsk.error) return t('updCheckErr', { error: updAsk.error });
+    if (upd.error) return t('updFailed', { error: upd.error });
+    if (upd.busy || found) return t(upd.busy ? 'updRunning' : 'updAvail', { v: upd.v });
+    return updAsk.done ? t('updNone') : '';
+  });
+  live($('updcheck'), function () { return t(found && !updAsk.error ? 'updNow' : 'updCheck'); });
+  $('updcheck').disabled = upd.busy || updAsk.busy;
 }
 async function runSelfUpdate() {
   if (upd.busy || !upd.v) return;
@@ -4812,6 +4827,25 @@ async function runSelfUpdate() {
   schedule(1000);
 }
 $('update-go').onclick = runSelfUpdate;
+// Asks GitHub now (Kraken Mount itself asks at start and every hour).
+var updAsk = { busy: false, done: false, error: '' };
+$('updcheck').onclick = async function () {
+  if (state && state.update && !updAsk.error) return runSelfUpdate();
+  updAsk = { busy: true, done: false, error: '' };
+  renderUpdate();
+  try {
+    var r = await fetch('/api/check_update', { method: 'POST' });
+    if (!r.ok) throw new Error((await r.text()) || 'HTTP ' + r.status);
+    var d = await r.json();
+    if (state) state.update = d.update;
+    upd.hidden = false;
+    updAsk.done = true;
+  } catch (e) { updAsk.error = e.message; }
+  updAsk.busy = false;
+  renderUpdate();
+  // Disabled meanwhile, it lost the D-pad focus.
+  if (document.activeElement === document.body && !$('settings').hidden) $('updcheck').focus();
+};
 $('update-later').onclick = function () {
   var had = document.activeElement === this;
   upd.hidden = true;

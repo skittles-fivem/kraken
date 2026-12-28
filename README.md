@@ -137,7 +137,7 @@ Mount. It answers that API on port 8097 and on `127.0.0.1:10101`.
 
 ## Updates
 
-At start, Kraken Mount checks GitHub for the latest release. When a newer one is out, the web UI shows
+At start and every hour, Kraken Mount checks GitHub for the latest release; **Check for updates** in Settings does it at once. When a newer one is out, the web UI shows
 "Kraken Mount <version> is available". **Update** downloads it and sends it to elfldr (port 9021), and the
 new copy takes over. Close the running game first.
 
