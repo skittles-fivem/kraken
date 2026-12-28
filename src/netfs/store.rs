@@ -15,7 +15,12 @@ const TICK: Duration = Duration::from_secs(5);
 const RECHECK: Duration = Duration::from_secs(30);
 const RESCAN: Duration = Duration::from_secs(15 * 60);
 const SCAN_DEPTH: usize = 4;
-const SCAN_ENTRIES: usize = 5000;
+/// Each folder read costs some questions to the server; the files in it come along for nothing.
+const SCAN_FOLDERS: usize = 2000;
+const SCAN_FOUND: usize = 5000;
+/// Reading the titles inside images: at most this long for one, and this long before the other storages get a turn.
+const TITLE_TIME: Duration = Duration::from_secs(10);
+const TITLES_TIME: Duration = Duration::from_secs(20);
 
 #[derive(Clone, Debug, Default)]
 pub struct Storage {
@@ -28,7 +33,7 @@ pub struct Storage {
     pub port: u16,
     pub user: String,
     pub pass: String,
-    /// A folder on it whose packages join the Install lists ("" = none).
+    /// A folder on it whose packages join the Install lists and whose images the Library's Network section ("" = none).
     pub packages: String,
     /// The FLINK pairing record (flink.rs), Null for a NAS.
     pub flink: Value,
@@ -45,10 +50,37 @@ struct Status {
     denied: bool,
 }
 
+/// A `.exfat` disk image in a storage's packages folder: listed and copied, never mounted from there.
+#[derive(Clone, Debug)]
+pub struct Image {
+    /// `net://<id>/<rel>`
+    pub path: String,
+    pub name: String,
+    pub size: u64,
+    pub mtime: i64,
+    /// The storage's id.
+    pub storage: String,
+    /// The image's own (title id, name, version), else the id in the file name with no name or version.
+    pub title: Option<(String, String, String)>,
+    /// The title was looked for inside the image, found or not.
+    pub probed: bool,
+}
+
 #[derive(Default)]
 struct Live {
     status: HashMap<String, Status>,
     pkgs: HashMap<String, Vec<crate::scan::Package>>,
+    images: HashMap<String, Vec<Image>>,
+    /// Why a storage's packages folder could not be read at its last scan.
+    scan_error: HashMap<String, String>,
+    /// The storages whose packages folder holds more than the scan looks through.
+    cut: std::collections::HashSet<String>,
+    /// The storage whose packages folder is being walked now.
+    scanning: Option<String>,
+    /// Images without a readable title, by (path, size, mtime): not read again until they change.
+    untitled: std::collections::HashSet<(String, u64, i64)>,
+    /// How often reading one failed for a reason that may pass (a lost connection, a slow server).
+    tries: HashMap<(String, u64, i64), u8>,
     /// Last package scan, and last check (online ones are re-checked every 30 s).
     scanned: HashMap<String, Instant>,
     checked: HashMap<String, Instant>,
@@ -125,6 +157,14 @@ fn valid_id(id: &str) -> bool {
 
 fn free_id(list: &[Storage]) -> String {
     (1..).map(|n| format!("n{n}")).find(|c| !list.iter().any(|s| &s.id == c)).unwrap_or_default()
+}
+
+/// Whether `id` is not saved for sure: a list that can't be read says nothing.
+pub fn forgotten(id: &str) -> bool {
+    match std::fs::read(FILE) {
+        Ok(b) => matches!(serde_json::from_slice::<Value>(&b), Ok(Value::Array(l)) if !l.iter().any(|v| s_of(v, "id") == id)),
+        Err(e) => e.kind() == io::ErrorKind::NotFound,
+    }
 }
 
 pub fn get(id: &str) -> Option<Storage> {
@@ -294,6 +334,9 @@ pub fn forget(id: &str) -> Result<(), (u16, String)> {
     let mut l = live();
     l.status.remove(id);
     l.pkgs.remove(id);
+    l.images.remove(id);
+    l.scan_error.remove(id);
+    l.cut.remove(id);
     l.scanned.remove(id);
     l.checked.remove(id);
     Ok(())
@@ -324,7 +367,9 @@ fn connect(id: &str) -> io::Result<Arc<dyn Fs>> {
         "nfs" => super::nfs::connect(&s),
         "flink" => super::flink::connect(&s),
         p => Err(io::Error::new(io::ErrorKind::InvalidInput, format!("unknown protocol {p}"))),
-    }?;
+    }
+    // Nobody at this address of the own network: std knows no kind for it.
+    .map_err(|e| if e.raw_os_error() == Some(libc::EHOSTDOWN) { io::Error::new(io::ErrorKind::HostUnreachable, e.to_string()) } else { e })?;
     // A racing connect keeps the first one.
     Ok(sessions().entry(id.to_string()).or_insert(fs).clone())
 }
@@ -354,7 +399,8 @@ pub fn status_json() -> Value {
             let st = l.status.get(&s.id).cloned().unwrap_or_default();
             json!({"id": s.id, "name": s.name, "protocol": s.protocol, "host": s.host, "port": s.port,
                 "user": s.user, "has_pass": !s.pass.is_empty(), "packages": s.packages, "online": st.online,
-                "error": st.error, "checked": st.checked, "free": st.free, "pkgs": st.pkgs})
+                "error": st.error, "checked": st.checked, "free": st.free, "pkgs": st.pkgs,
+                "imgs": l.images.get(&s.id).map_or(0, Vec::len)})
         })
         .collect();
     drop(l);
@@ -382,6 +428,41 @@ pub fn drives() -> Vec<Value> {
 
 pub fn packages() -> Vec<crate::scan::Package> {
     live().pkgs.values().flatten().cloned().collect()
+}
+
+/// The images of every online storage, by name.
+pub fn images() -> Vec<Image> {
+    let mut v: Vec<Image> = live().images.values().flatten().cloned().collect();
+    v.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.path.cmp(&b.path)));
+    v
+}
+
+/// `storages` of GET /api/network/images.
+pub fn image_storages() -> Vec<Value> {
+    let list = load();
+    let l = live();
+    list.iter()
+        .map(|s| {
+            let st = l.status.get(&s.id).cloned().unwrap_or_default();
+            json!({"id": s.id, "name": s.name, "protocol": s.protocol, "online": st.online, "folder": s.packages, "free": st.free, "cut": l.cut.contains(&s.id),
+                "scanning": l.scanning.as_ref() == Some(&s.id), "error": st.error.as_ref().or_else(|| l.scan_error.get(&s.id))})
+        })
+        .collect()
+}
+
+pub fn online(id: &str) -> bool {
+    live().status.get(id).is_some_and(|s| s.online)
+}
+
+/// Whether [`images`] tells what is on `id`: its packages folder was looked through since it came online, or it has none.
+pub fn listed(id: &str) -> bool {
+    live().scanned.contains_key(id) || get(id).is_none_or(|s| s.packages.is_empty())
+}
+
+/// Scans `id`'s packages folder again soon (an image was copied there).
+pub fn rescan(id: &str) {
+    wake().0.lock().unwrap_or_else(|e| e.into_inner()).1.insert(id.to_string());
+    wake().1.notify_all();
 }
 
 /// What the netfs thread is woken for: every storage (Refresh) and/or these ids (a save or pairing).
@@ -422,6 +503,9 @@ fn run() {
             }
             forced = false;
             ids.clear();
+            if !crate::shutdown::stopping() {
+                crate::files::sweep();
+            }
         }
         let (m, cv) = wake();
         let g = m.lock().unwrap_or_else(|e| e.into_inner());
@@ -444,6 +528,10 @@ fn tend(s: &Storage, forced: bool) {
     }
     if forced {
         drop_session(&s.id);
+        // Refresh looks into the images without a title again.
+        let (mut l, root) = (live(), format!("net://{}/", s.id));
+        l.untitled.retain(|k| !k.0.starts_with(&root));
+        l.tries.retain(|k, _| !k.0.starts_with(&root));
     }
     let cached = sessions().get(&s.id).cloned();
     let res = cached.map_or_else(|| connect(&s.id), Ok).and_then(|fs| fs.list("").map(|_| fs));
@@ -451,7 +539,7 @@ fn tend(s: &Storage, forced: bool) {
     st.checked = now();
     match res {
         Ok(fs) => {
-            st.free = fs.free_space("");
+            st.free = fs.free_space(&s.packages);
             (st.error, st.online, st.denied) = (None, true, false);
             sessions().entry(s.id.clone()).or_insert(fs);
         }
@@ -472,6 +560,9 @@ fn tend(s: &Storage, forced: bool) {
         l.checked.insert(s.id.clone(), Instant::now());
         if !online || s.packages.is_empty() {
             l.pkgs.remove(&s.id);
+            l.images.remove(&s.id);
+            l.scan_error.remove(&s.id);
+            l.cut.remove(&s.id);
             l.scanned.remove(&s.id);
             if let Some(st) = l.status.get_mut(&s.id) {
                 st.pkgs = 0;
@@ -480,7 +571,9 @@ fn tend(s: &Storage, forced: bool) {
     }
     let scan_due = online && !s.packages.is_empty() && (forced || live().scanned.get(&s.id).is_none_or(|t| t.elapsed() >= RESCAN));
     if scan_due {
-        let list = scan_packages(s);
+        live().scanning = Some(s.id.clone());
+        let (list, images, error, more) = scan_folder(s);
+        live().scanning = None;
         // Forgotten or edited meanwhile: the result is stale (the id may already name another storage).
         if get(&s.id).is_none_or(|now| now.host != s.host || now.packages != s.packages) {
             return;
@@ -491,41 +584,131 @@ fn tend(s: &Storage, forced: bool) {
             st.pkgs = list.len();
         }
         l.pkgs.insert(s.id.clone(), list);
+        l.images.insert(s.id.clone(), images);
+        if more { l.cut.insert(s.id.clone()) } else { l.cut.remove(&s.id) };
+        match error {
+            Some(e) => l.scan_error.insert(s.id.clone(), e),
+            None => l.scan_error.remove(&s.id),
+        };
+    }
+    if online {
+        read_titles(s);
     }
 }
 
-/// Depth <= 4, <= 5000 entries; every `.pkg` through `scan::package_at`.
-fn scan_packages(s: &Storage) -> Vec<crate::scan::Package> {
-    let (mut out, mut seen) = (Vec::new(), 0usize);
-    let mut stack = vec![(format!("net://{}/{}", s.id, s.packages), 0usize)];
-    while let Some((dir, depth)) = stack.pop() {
-        if crate::shutdown::stopping() || seen >= SCAN_ENTRIES {
+fn mtime_stamp(i: &Image) -> crate::memo::Stamp {
+    (i.size, i.mtime, 0)
+}
+
+/// An image as the scan lists it: its title from the memo, else the id in its name until `read_titles` looks inside.
+fn image_at(storage: &str, path: String, e: super::Entry) -> Image {
+    let mut i = Image { path, name: e.name, size: e.size, mtime: e.mtime, storage: storage.into(), title: None, probed: true };
+    let known = crate::memo::get("netimg", std::path::Path::new(&i.path), mtime_stamp(&i))
+        .and_then(|v| <[String; 3]>::try_from(crate::memo::strs(&v, 3)?).ok());
+    i.title = known.map(|[tid, name, version]| (tid, name, version));
+    if i.title.is_none() {
+        i.probed = live().untitled.contains(&(i.path.clone(), i.size, i.mtime));
+        i.title = crate::netimg::title_id(&i.name).map(|tid| (tid, String::new(), String::new()));
+    }
+    i
+}
+
+/// Reads the titles inside the images not looked into yet, for a bounded time; the rest wait for the storage's next
+/// turn. Not while a file job uses the storage: the copy has the connection.
+fn read_titles(s: &Storage) {
+    let t0 = Instant::now();
+    let key = |i: &Image| (i.path.clone(), i.size, i.mtime);
+    let mut todo: Vec<(u8, Image)> = {
+        let l = live();
+        l.images.get(&s.id).into_iter().flatten().filter(|i| !i.probed)
+            .map(|i| (l.tries.get(&key(i)).copied().unwrap_or(0), i.clone())).collect()
+    };
+    // One that failed before never keeps the others waiting.
+    todo.sort_by_key(|(tries, _)| *tries);
+    for (tries, i) in todo {
+        if t0.elapsed() >= TITLES_TIME || crate::shutdown::stopping() || crate::files::uses(&format!("net://{}/", s.id)) {
+            return;
+        }
+        // Edited or forgotten meanwhile: a new login is tried by `tend` alone, once.
+        if get(&s.id).is_none_or(|now| (now.host, now.port, now.user, now.pass, now.packages)
+            != (s.host.clone(), s.port, s.user.clone(), s.pass.clone(), s.packages.clone())) {
+            return;
+        }
+        let title = crate::image::remote(&i.path, TITLE_TIME).and_then(|p| crate::scan::parse_game(&p.param));
+        if let Err(e) = &title {
+            log!("network {}: {}: no title: {e}", s.id, i.path);
+            // Anything but a bad image may pass: tried again, a few times, on a later turn.
+            if e.kind() != io::ErrorKind::InvalidData && tries < 2 {
+                live().tries.insert(key(&i), tries + 1);
+                // The connection is gone or refused: nothing more to read now.
+                if super::dead(e) || !sessions().contains_key(&s.id) {
+                    return;
+                }
+                continue;
+            }
+        }
+        let mut l = live();
+        match &title {
+            Ok((tid, name, version)) => crate::memo::put("netimg", std::path::Path::new(&i.path), mtime_stamp(&i), json!([tid, name, version])),
+            Err(_) => {
+                l.untitled.insert((i.path.clone(), i.size, i.mtime));
+            }
+        }
+        // Only the entry read: a rescan may have replaced the list meanwhile.
+        if let Some(x) = l.images.get_mut(&s.id).and_then(|v| v.iter_mut().find(|x| x.path == i.path && x.size == i.size && x.mtime == i.mtime)) {
+            x.probed = true;
+            if let Ok(title) = title {
+                x.title = Some(title);
+            }
+        }
+    }
+}
+
+/// The packages and `.exfat` images in the packages folder: depth <= 4, the near folders first, <= [`SCAN_FOLDERS`] of
+/// them and <= [`SCAN_FOUND`] finds; every `.pkg` through `scan::package_at`. Also why the folder itself could not be
+/// read, and whether more is in it than that.
+fn scan_folder(s: &Storage) -> (Vec<crate::scan::Package>, Vec<Image>, Option<String>, bool) {
+    let (mut out, mut images, mut error, mut read, mut more) = (Vec::new(), Vec::new(), None, 0usize, false);
+    let mut todo = std::collections::VecDeque::from([(format!("net://{}/{}", s.id, s.packages), 0usize)]);
+    while let Some((dir, depth)) = todo.pop_front() {
+        if crate::shutdown::stopping() {
             break;
         }
+        read += 1;
         let list = match super::list(&dir) {
             Ok(l) => l,
             Err(e) => {
                 log!("network {}: packages {dir}: {e}", s.id);
+                if depth == 0 {
+                    error = Some(format!("{}: {e}", s.packages));
+                }
                 continue;
             }
         };
         for e in list {
-            if seen >= SCAN_ENTRIES {
+            if out.len() + images.len() >= SCAN_FOUND {
+                (more, todo) = (true, Default::default());
                 break;
             }
-            seen += 1;
             let path = format!("{}/{}", dir.trim_end_matches('/'), e.name);
             if e.dir {
-                if depth < SCAN_DEPTH {
-                    stack.push((path, depth + 1));
+                if depth < SCAN_DEPTH && read + todo.len() < SCAN_FOLDERS {
+                    todo.push_back((path, depth + 1));
+                } else if depth < SCAN_DEPTH {
+                    more = true;
                 }
             } else if e.name.to_ascii_lowercase().ends_with(".pkg") {
                 if let Some(mut p) = crate::scan::package_at(&path) {
                     p.drive = format!("net://{}", s.id);
                     out.push(p);
                 }
+            } else if crate::netimg::is_image(&e.name) && e.size > 0 {
+                images.push(image_at(&s.id, path, e));
             }
         }
     }
-    out
+    if more {
+        log!("network {}: {}: too much in it; only the first {SCAN_FOLDERS} folders and {SCAN_FOUND} files are listed", s.id, s.packages);
+    }
+    (out, images, error, more)
 }

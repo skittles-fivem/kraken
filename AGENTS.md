@@ -54,7 +54,11 @@ sandbox. Web UI on port 8097 (opened from the "Kraken Mount" home-screen tile).
 | `src/launch.rs` | launch watcher: the fakelib overlay, writable `/app0`, `/app0/kraken` |
 | `src/launch/nsfs.rs` | NSFS redirects of an installed game's backport loose files into the sandbox /app0 |
 | `src/web.rs`, `src/ui.html` | HTTP server and the single-file UI |
-| `src/files.rs` | Files tab: browse, mkdir, copy/move/unpack/delete jobs, refusals |
+| `src/files.rs` | Files tab: browse, mkdir, copy/move/unpack/delete jobs, refusals; the network image copy (`transfer`, `sweep`) |
+| `src/netfs.rs`, `src/netfs/` | network storages (SMB, FTP, NFS, Dump Forge) and NTFS drives; `store.rs`: saved storages, the package and `.exfat` image scan |
+| `src/netimg.rs` | network images, the pure parts: names, part files, title id in a file name, destination folder, speed; host tests |
+| `src/netqueue.rs` | the queue of network image copies: starts them one after another, again after a lost connection or rest mode |
+| `tests/netcopy` | host tests of the network image copy: the real `files.rs`, `netfs`, `netqueue.rs` and `scan.rs` with PS5 stubs against a local samba `smbd` (own workspace) |
 | `src/sys.rs` | log, toasts, mount syscalls, kstuff probe |
 | `src/net.rs` | HTTPS GET over the console's sceHttp/sceSsl (ampr-emu-ng auto-update, self-update) |
 | `src/shutdown.rs` | console shutdown and rest-mode watch, release_all (title stacks, then images, then the PS4 fake-install mounts; also the UI's Stop) |
@@ -74,10 +78,13 @@ sandbox. Web UI on port 8097 (opened from the "Kraken Mount" home-screen tile).
 - Payload: `ps5/build.sh` (Docker, two stages: stage 1 is the saved copy, stage 2 embeds it) ->
   `target/ps5/kraken-mount.elf`. A link error like `undefined symbol: X@FBSD_1.0` means the PS5 libc
   lacks that versioned symbol: add an adapter in `ps5/compat.c` (see `statfs`).
-- The main crate builds only for the PS5/FreeBSD target, so it has no `cargo test`; the pkg crate's tests run on
-  the host (`cargo test -p kraken-mount-pkg --locked`, also in CI). For non-trivial logic in the main crate,
+- The main crate builds only for the PS5/FreeBSD target, so it has no `cargo test`; the pkg crate's and the SMB client's tests run on
+  the host (`cargo test -p kraken-mount-pkg -p ps5-dump-forge-smb --locked`, also in CI). For non-trivial logic in the main crate,
   copy the pure functions into a scratch file, compile with `rustc` on the host and assert on a fake
-  directory (done for the cache rebuild logic). UI script: extract both `<script>` blocks and run `node --check`.
+  directory (done for the cache rebuild logic). `src/netimg.rs` is std only and carries its tests:
+  `rustc --test --edition 2021 src/netimg.rs -o /tmp/netimg && /tmp/netimg`. The copy itself:
+  `cargo test --manifest-path tests/netcopy/Cargo.toml --locked`, as root on a throwaway Linux machine with samba (it writes to `/data`;
+  without them it skips, or fails with `NETCOPY_REQUIRE_SMBD=1`). UI script: extract both `<script>` blocks and run `node --check`.
 
 ## Rules
 
@@ -85,6 +92,7 @@ sandbox. Web UI on port 8097 (opened from the "Kraken Mount" home-screen tile).
   Paths on the PS5 stay `krakenmount` (`/data/krakenmount/...`, `/user/data/krakenmount/...`): never
   rename them.
 - `DESIGN.md` is the contract. Change it together with the code, and keep module interface names.
+- An image on a network storage is only listed and copied (`files::transfer`): never attach, mount or register it from there.
 - Mount safety: never `MNT_FORCE` from register/purge; a busy mount means a running game. The scan loop
   must not build, register or purge while a game runs (`running` set from the launch watcher). A running
   homebrew (`scan::homebrew`) does not pause it, but its own title is never touched and purge still waits.

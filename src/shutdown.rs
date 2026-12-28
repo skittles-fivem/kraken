@@ -122,7 +122,7 @@ fn sleep(state: &State) {
     if !left.is_empty() {
         log!("rest mode: still on a drive after {} s: {}", SLEEP_EXIT_TIMEOUT.as_secs(), left.join(", "));
     }
-    if crate::files::cancel() {
+    if crate::files::cancel_for_rest() {
         // The job sees the flag between chunks; wait for it to close its files before the unmounts.
         let end = Instant::now() + SLEEP_EXIT_TIMEOUT;
         while crate::files::active() && Instant::now() < end {

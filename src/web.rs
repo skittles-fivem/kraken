@@ -973,6 +973,10 @@ fn route(state: &Arc<State>, head: &str, body: &[u8], loopback: bool) -> Reply {
         ("POST", "/api/backports/delete-all") => delete_backports(state),
         ("POST", "/api/eject") => eject(state, body),
         ("GET", "/api/network") => reply(200, "application/json", crate::netfs::store::status_json().to_string()),
+        ("GET", "/api/network/images") => network_images(state),
+        ("POST", "/api/network/copy") => network_copy(state, body),
+        ("POST", "/api/network/unqueue") => network_unqueue(body),
+        ("POST", "/api/network/discard") => network_discard(body),
         ("POST", "/api/network/save") => network_save(body),
         ("POST", "/api/network/pair") => network_pair(body),
         ("POST", "/api/network/pair/cancel") => {
@@ -2788,6 +2792,145 @@ fn network_save(body: &[u8]) -> Reply {
     match crate::netfs::store::upsert(&v) {
         Ok(id) => reply(200, "application/json", serde_json::json!({"id": id}).to_string()),
         Err(e) => net_fail(e),
+    }
+}
+
+/// The library's `.exfat` images (duplicates too): what can be sent to a network storage.
+fn local_images(state: &State) -> Vec<Source> {
+    let mut v: Vec<Source> = state.games.lk().iter().map(|g| g.src.clone())
+        .filter(|s| s.image.as_ref().and_then(|i| i.file_name()).is_some_and(|n| crate::netimg::is_image(&n.to_string_lossy()))).collect();
+    v.sort_by_key(|s| s.origin().file_name().map(|n| n.to_string_lossy().to_lowercase()));
+    v
+}
+
+/// The folder a copy to the drive at `mount` goes to: a scan root there that is not excluded.
+fn copy_folder(state: &State, mount: &str) -> Option<String> {
+    let s = state.settings.lk();
+    let roots: Vec<String> = storage::owned_roots(&s.scan_paths).into_iter()
+        .filter(|r| !crate::scan::excluded(Path::new(r), &s.exclude, &s.include)).collect();
+    crate::netimg::folder_on(mount, &roots)
+}
+
+fn file_name(p: &Path) -> String {
+    p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// GET /api/network/images: the images on the network storages and in the library, and where each can be copied.
+fn network_images(state: &State) -> Reply {
+    let (remote, local, storages) = (crate::netfs::store::images(), local_images(state), crate::netfs::store::image_storages());
+    let some = |s: &str| (!s.is_empty()).then(|| s.to_string());
+    let images: Vec<_> = remote.iter().map(|i| {
+        let (tid, name, version) = i.title.clone().unwrap_or_default();
+        let st = storages.iter().find(|s| s["id"] == i.storage.as_str());
+        // The same file name in any case, else the same title.
+        let have = local.iter().find(|l| file_name(l.origin()).to_lowercase() == i.name.to_lowercase())
+            .or_else(|| local.iter().find(|l| !tid.is_empty() && l.title_id == tid));
+        serde_json::json!({"path": i.path, "name": i.name, "size": i.size, "mtime": i.mtime, "storage": i.storage,
+            "storage_name": st.map(|s| s["name"].clone()), "protocol": st.map(|s| s["protocol"].clone()),
+            "title_id": some(&tid), "title_name": some(&name), "version": some(&version), "probed": i.probed,
+            "local": have.map(|l| l.origin().to_string_lossy())})
+    }).collect();
+    let mine: Vec<_> = local.iter().map(|l| {
+        let name = file_name(l.origin());
+        let on: Vec<&str> = storages.iter().filter_map(|s| s["id"].as_str())
+            .filter(|id| remote.iter().any(|i| i.storage == *id && i.name.to_lowercase() == name.to_lowercase())).collect();
+        serde_json::json!({"path": l.origin().to_string_lossy(), "name": name, "size": l.size, "title_id": l.title_id,
+            "title_name": l.title_name, "version": l.version, "drive": l.drive, "on": on})
+    }).collect();
+    let destinations: Vec<_> = storage::drives().iter().map(|d| serde_json::json!({"mount": d.mount, "label": d.label,
+        "kind": d.kind, "free": d.free, "total": d.total, "folder": copy_folder(state, &d.mount), "fat32": storage::fat32(&d.mount)})).collect();
+    let paused: Vec<_> = crate::files::paused().iter().filter_map(|p| {
+        let to = match p.to.strip_prefix("net://") {
+            Some(r) => r.split('/').next().unwrap_or("").to_string(),
+            None => storage::drives().iter().map(|d| d.mount.clone()).filter(|m| p.to.starts_with(&format!("{m}/"))).max_by_key(String::len)?,
+        };
+        Some(serde_json::json!({"part": p.part, "path": p.from, "to": to, "file": p.to, "size": p.size, "done": p.safe}))
+    }).collect();
+    let queue: Vec<_> = crate::netqueue::queue().list().iter().map(|q| serde_json::json!({"id": q.id, "path": q.path, "to": q.to, "file": q.file,
+        "size": q.size, "error": q.error})).collect();
+    reply(200, "application/json", serde_json::json!({"queue": queue, "paused": paused, "storages": storages, "images": images, "local": mine,
+        "destinations": destinations, "reserve": crate::netimg::RESERVE, "job": crate::files::status()}).to_string())
+}
+
+/// POST /api/network/copy {path, to}: a listed network image to the drive mounted at `to`, or a library image to the
+/// packages folder of the storage `to`. 204 started; 202 it waits for the running file job.
+fn network_copy(state: &Arc<State>, body: &[u8]) -> Reply {
+    let v = match files_body(body) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let (Some(path), Some(to)) = (v["path"].as_str(), v["to"].as_str()) else {
+        return reply(400, "text/plain", "body: expected {path, to}");
+    };
+    match crate::netqueue::copy(state, path, to) {
+        Ok(false) => no_content(),
+        Ok(true) => reply(202, "text/plain", ""),
+        Err((code, m)) => reply(code, "text/plain", m),
+    }
+}
+
+/// The new file a copy of `path` to `to` (see [`network_copy`]) makes, and its size.
+fn copy_target(state: &State, path: &str, to: &str) -> Result<(String, u64), crate::files::Fail> {
+    if path.starts_with("net://") {
+        let image = crate::netfs::store::images().into_iter().find(|i| i.path == path)
+            .ok_or_else(|| (404, "no such network image; refresh the list".to_string()))?;
+        if !storage::drives().iter().any(|d| d.mount == to) {
+            return Err((404, format!("no drive at {to}")));
+        }
+        let folder = copy_folder(state, to).ok_or_else(|| (409, format!("{to} has no scan path: a copy there would not show in the library")))?;
+        let file = format!("{folder}/{}", image.name);
+        let excluded = {
+            let s = state.settings.lk();
+            crate::scan::excluded(Path::new(&file), &s.exclude, &s.include)
+        };
+        if excluded {
+            return Err((409, format!("{file} is excluded in Scan rules")));
+        }
+        if crate::install::ejecting(Path::new(&file)) {
+            return Err((409, "the drive is being ejected".into()));
+        }
+        Ok((file, image.size))
+    } else {
+        let image = local_images(state).into_iter().find(|s| s.origin().to_string_lossy() == path)
+            .ok_or_else(|| (404, "no such image in the library".to_string()))?;
+        let s = crate::netfs::store::get(to).ok_or_else(|| (404, "no such storage".to_string()))?;
+        if s.packages.is_empty() {
+            return Err((409, format!("{} has no packages folder", s.name)));
+        }
+        if !crate::netfs::store::online(&s.id) {
+            return Err((503, format!("{} is offline", s.name)));
+        }
+        Ok((format!("net://{}/{}/{}", s.id, s.packages, file_name(image.origin())), image.size))
+    }
+}
+
+impl crate::netqueue::Site for State {
+    fn target(&self, path: &str, to: &str) -> Result<(String, u64), crate::files::Fail> {
+        copy_target(self, path, to)
+    }
+    fn guard(&self) -> Vec<PathBuf> {
+        files_guard(self, true)
+    }
+    fn wake(&self) {
+        State::wake(self)
+    }
+}
+
+/// POST /api/network/discard, body = the part of a paused copy: what was copied is deleted.
+fn network_discard(body: &[u8]) -> Reply {
+    if crate::files::discard(String::from_utf8_lossy(body).trim_end_matches(['\r', '\n'])) {
+        no_content()
+    } else {
+        reply(404, "text/plain", "no such paused copy, or it runs")
+    }
+}
+
+/// POST /api/network/unqueue, body = the id of a waiting or failed copy.
+fn network_unqueue(body: &[u8]) -> Reply {
+    match String::from_utf8_lossy(body).trim().parse() {
+        Ok(id) if crate::netqueue::queue().remove(id) => no_content(),
+        Ok(_) => reply(404, "text/plain", "not in the queue any more"),
+        Err(_) => reply(400, "text/plain", "body: expected an id"),
     }
 }
 

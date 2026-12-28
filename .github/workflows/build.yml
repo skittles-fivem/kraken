@@ -45,8 +45,20 @@ jobs:
         env:
           KRAKEN_SELF_ELF: /dev/null
           KRAKEN_UI_GZ: /dev/null
-      - name: cargo test (pkg crate, host)
-        run: cargo test -p kraken-mount-pkg --locked
+      - name: cargo test (pkg and SMB crates, host)
+        run: cargo test -p kraken-mount-pkg -p ps5-dump-forge-smb --locked
+      - name: rustc --test (src/netimg.rs, host)
+        run: rustc --test --edition 2021 src/netimg.rs -o "$RUNNER_TEMP/netimg" && "$RUNNER_TEMP/netimg"
+      # The real transfer code on the host against a private samba server; root for smbd and /data.
+      - name: cargo test (tests/netcopy, samba)
+        working-directory: tests/netcopy
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends samba
+          cargo test --locked
+        env:
+          NETCOPY_REQUIRE_SMBD: 1
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo --preserve-env=NETCOPY_REQUIRE_SMBD
       - name: locales/build.py (translations)
         run: python3 locales/build.py page "$RUNNER_TEMP/ui.html"
       - name: node --check (src/ui.html scripts)

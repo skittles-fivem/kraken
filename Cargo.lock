@@ -422,7 +422,6 @@ dependencies = [
 [[package]]
 name = "ps5-dump-forge-smb"
 version = "0.7.1"
-source = "git+https://github.com/quer3q/ps5-dump-forge?rev=c3566bd1a29d013b6e4aade0fe132d04cb3fcc90#c3566bd1a29d013b6e4aade0fe132d04cb3fcc90"
 dependencies = [
  "getrandom",
  "hmac",

@@ -4,7 +4,7 @@
 //! payload copy can reuse or release it. The scan `probe`s first: an image without a game is never attached.
 mod probe;
 
-pub use probe::Probe;
+pub use probe::{remote, Probe};
 pub(crate) use probe::open;
 
 use std::collections::{HashMap, HashSet};

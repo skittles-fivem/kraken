@@ -17,6 +17,8 @@ folders, images and fake-signed `.pkg` files.
 - **Console installer**: FPKG games, patches and DLC install through the console's own installer, PS4 ones too.
 - **Network storages**: SMB, FTP and NFS shares and a paired Dump Forge show up in Files, and the packages in a
   folder you pick on them join the Install lists.
+- **Network images**: `.exfat` images in that folder show in the Library's Network section. **Copy to PS5** puts one
+  on the internal SSD or a drive, and **Copy to network** sends one of yours back.
 - **NTFS USB drives**: a built-in NTFS driver reads and writes them, in Files and on the Storage screen.
 - **Backports**: a `backports/<TITLE_ID>` folder is applied at launch, to installed games too.
 - **ampr-emu-ng bundled**, plus the DLC and PlayGo emulators for games that need them and ship none.
@@ -144,6 +146,15 @@ background when Kraken Mount starts. Their files show in the Files tab, where yo
 the console's drives, and a storage's packages folder adds its packages to the Install tab. The storages and their
 passwords are kept in `/data/krakenmount/network.json` (mode 0600). Dump Forge traffic is authenticated, not
 encrypted.
+
+The `.exfat` images in the packages folder show in the Library's Network section, with their size, storage and title id
+when it can be read. **Copy to PS5** copies one to the internal SSD, an M.2 drive or a USB drive, into a folder Kraken
+Mount scans, so the game joins the Library when the copy is done. **Copy to network** sends an `.exfat` image of your
+Library to a storage's packages folder, for example when the copy there was deleted. Both show the progress, speed and
+time left, and more than one can be queued. A copy that was stopped goes on later with **Resume** from where it was, and one
+that lost its connection goes on by itself. A copy to an NFS or FTP storage or a Dump Forge can't: it fails, and asking
+again starts it over. Nothing that already exists is replaced. An image
+on a storage is only copied, never mounted or played from there.
 
 The PS5 can't read NTFS, so Kraken Mount reads NTFS USB drives itself with NTFS-3G. They
 appear on the Storage screen's USB tab and in Files. A drive Windows shut down cleanly is writable (the switch on its

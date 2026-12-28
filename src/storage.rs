@@ -49,6 +49,13 @@ fn mounted(path: &str) -> Option<libc::statfs> {
     statfs(path).filter(|fs| on_name(fs) == path)
 }
 
+/// Whether the volume holding `path` is FAT32 (`msdosfs`), which holds no file of 4 GiB or more.
+pub fn fat32(path: &str) -> bool {
+    statfs(path).is_some_and(|f| {
+        f.f_fstypename.iter().take_while(|&&c| c != 0).map(|&c| c as u8).eq(*b"msdosfs")
+    })
+}
+
 pub fn drives() -> Vec<Drive> {
     let mk = |mount: String, label: String, kind, fs: Option<libc::statfs>| {
         let (free, total) = fs.as_ref().map_or((0, 0), sizes);

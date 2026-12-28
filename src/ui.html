@@ -1134,6 +1134,40 @@ html.rail-collapsed .rail-pct { position: absolute; right: 0; bottom: 0.1rem; ma
 .m-note { margin-bottom: var(--space-4); padding: var(--space-3) var(--space-4); border-radius: var(--radius); background: var(--warn-bg); color: var(--warn); font-size: 1.1rem; overflow-wrap: break-word; }
 .m-note.err { background: var(--danger-bg); color: var(--danger); }
 /* The locked ampr-emu-ng switch's hint (ng_forced): why it is locked, highlighted. */
+/* Library > Network: the image lists, the copy job's card and the destination dialog's options. */
+#netlib, #nijob { max-width: 80rem; }
+#netlib .settings-top { align-items: center; margin-bottom: var(--space-4); }
+#netlib .settings-top .bphint { margin: 0; }
+@media (max-width: 699px) { #netlib .settings-top { align-items: flex-start; } }
+#netlib .settings-top button { flex: none; }
+#netlib .msg:empty { display: none; }
+#netlib .msg, #nibusy { margin-bottom: var(--space-3); }
+#netlib .dstat, #netlib .group .ihint { padding: var(--space-2) 0; overflow-wrap: break-word; }
+#netlib .group { padding-bottom: var(--space-2); }
+/* A title is cut at its own end, on the row's side. */
+#netlib .bpname b { text-align: left; }
+[dir="rtl"] #netlib .bpname b { text-align: right; }
+#netlib .bpname span { word-break: break-word; overflow-wrap: anywhere; }
+#netlib .bprow .pdkind { max-width: 100%; white-space: normal; }
+#nibusy { color: var(--warn); }
+#niopen { margin: var(--space-1) 0 var(--space-3); }
+#nijob .ijob-nums { gap: var(--space-3); }
+#ninums { min-width: 0; overflow-wrap: anywhere; }
+#ninums bdi { display: inline-block; max-width: 100%; }
+#cextra .nierr { margin: 0 0 var(--space-3); }
+button.nidest { display: flex; align-items: center; justify-content: flex-start; gap: var(--space-3); width: 100%; height: auto; min-height: 0; margin-bottom: var(--space-2); padding: var(--space-3); white-space: normal; text-align: start; font-weight: 400; }
+button.nidest:before { content: ""; flex: none; width: 1.1rem; height: 1.1rem; border: 2px solid var(--muted); border-radius: 50%; }
+button.nidest[aria-checked="true"] { background: var(--accent-soft); }
+button.nidest[aria-checked="true"]:before { border-color: var(--accent); background: var(--accent); box-shadow: inset 0 0 0 3px var(--surface); }
+button.nidest .nidn { flex: 1 1 auto; min-width: 0; }
+button.nidest b { display: block; font-weight: 600; }
+button.nidest .nidn span { display: block; color: var(--muted); font: 1rem var(--font-mono); overflow-wrap: anywhere; }
+[dir="rtl"] button.nidest .nidn span { text-align: right; }
+/* One that is ruled out stays readable: its reason matters. */
+button.nidest:disabled { opacity: 1; -webkit-filter: none; filter: none; background: transparent; box-shadow: inset 0 0 0 1px var(--line); color: var(--muted); }
+button.nidest:disabled:before { border-color: var(--line); }
+button.nidest .nidf { flex: none; max-width: 45%; color: var(--ink-2); font-size: 1rem; text-align: end; font-variant-numeric: tabular-nums; }
+button.nidest .nidf i { display: block; font-style: normal; color: var(--danger); }
 .hint.forced { display: block; margin-top: var(--space-2); padding: var(--space-2) var(--space-3); border-radius: var(--radius); background: var(--warn-bg); color: var(--warn); }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1396,6 +1430,41 @@ html.kbd .sheet button.primary:focus { background: var(--accent); border-color: 
       <div class="scanst" id="scanst" role="status" hidden><span class="scandot"></span><span id="scanstt"></span></div>
       <div class="storage" id="storage" role="group" data-i18n-aria="fDrive"></div>
     </div>
+  </div>
+  <!-- A copy from or to a network storage: shown in every filter until it is closed. -->
+  <section class="group ijob" id="nijob" aria-label="Network" data-i18n-aria="niTitle" hidden>
+    <div class="ijob-head">
+      <div class="bpname"><b id="niname"></b><span id="nisub"></span></div>
+      <span class="ijob-phase" id="niphase" role="status"></span>
+      <button class="small danger" type="button" id="nistop" data-i18n="flStop">Stop</button>
+      <button class="small" type="button" id="niclose" data-i18n="close">Close</button>
+    </div>
+    <div class="meter ibar"><i id="nifill"></i></div>
+    <div class="ijob-nums"><span id="ninums"></span><span id="nipct"></span></div>
+  </section>
+  <div id="netlib" hidden>
+    <div class="settings-top"><p class="bphint" data-i18n="niHint">Disk images (.exfat) in the packages folder of your network storages. Copy one to the PS5 to play it.</p>
+      <button class="small" type="button" id="nirefresh" data-i18n="flRefresh">Refresh</button></div>
+    <p class="msg err" id="nimsg" role="alert"></p>
+    <p class="dstats" id="nibusy" data-i18n="niBusy" hidden>Another file job is running</p>
+    <section class="group" id="niqueue" aria-labelledby="g-niq" hidden>
+      <h3 id="g-niq" data-i18n="iQueued">Queued</h3>
+      <div id="niwaiting"></div>
+      <div id="nipaused"></div>
+    </section>
+    <section class="group" aria-labelledby="g-nir">
+      <h3 id="g-nir" data-i18n="niRemote">On the network</h3>
+      <div id="nistat"></div>
+      <div id="niremote"></div>
+      <p class="dstats ihint" id="ninone"></p>
+      <button class="small primary" type="button" id="niopen" data-i18n="niOpenStorage" hidden>Open Storage</button>
+    </section>
+    <section class="group" aria-labelledby="g-nil">
+      <h3 id="g-nil" data-i18n="niLocal">On this PS5</h3>
+      <p class="ghint" data-i18n="niLocalHint">Send a copy to a network storage, for example when the one there was deleted.</p>
+      <div id="nilocal"></div>
+      <p class="dstats ihint" id="nilnone"></p>
+    </section>
   </div>
   <div class="grid" id="grid"></div>
   <div class="empty" id="empty" hidden>
@@ -1949,7 +2018,9 @@ var KINDS = [
   { id: 'all', key: 'kindAll' }, { id: 'pkg', label: 'FPKG' }, { id: 'installed', key: 'kindInstalled' },
   { id: 'zstd', label: 'ZSTD' },
   { id: 'lz4', label: 'LZ4' }, { id: 'folder', key: 'kindFolders' }, { id: 'image', key: 'kindImages' },
-  { id: 'ps4', label: 'PS4' }, { id: 'duplicate', key: 'dupTab' }
+  { id: 'ps4', label: 'PS4' }, { id: 'duplicate', key: 'dupTab' },
+  // Not a filter of games: it shows #netlib (the .exfat images on the network storages) in the grid's place.
+  { id: 'network', key: 'niTitle' }
 ];
 // The grid's filter: Duplicates lists only the copies a library title beat; the others list them too.
 function inFilter(g) {
@@ -2198,8 +2269,12 @@ function renderChips(games) {
     if (g.ps4) counts.ps4++;
     if (g.status === 'duplicate') counts.duplicate++;
   });
+  // Network shows while there is a storage or an image, and stays while it is chosen (it says what is missing).
+  counts.network = niData ? niData.images.length : 0;
+  var net = filter === 'network' || counts.network > 0 || !!(niData && niData.storages.length) ||
+    !!(state && Array.isArray(state.drives) && state.drives.some(function (d) { return d.kind === 'net'; }));
   // A chip shows only while it has games (All always): the last one gone while it is chosen, back to All.
-  if (filter !== 'all' && !counts[filter]) filter = 'all';
+  if (filter !== 'all' && filter !== 'network' && !counts[filter]) filter = 'all';
   var box = $('chips');
   KINDS.forEach(function (kind, i) {
     var b = box.children[i];
@@ -2213,7 +2288,8 @@ function renderChips(games) {
       box.appendChild(b);
     }
     b.setAttribute('aria-pressed', String(kind.id === filter));
-    b.hidden = kind.id !== 'all' && !counts[kind.id];
+    b.hidden = kind.id === 'network' ? !net : kind.id !== 'all' && !counts[kind.id];
+    b.lastChild.hidden = kind.id === 'network' && !niData;
     setText(b.firstChild, kindLabel(kind) + ' ');
     setText(b.lastChild, counts[kind.id]);
   });
@@ -2231,6 +2307,9 @@ function setFilter(id) {
   renderGrid(games);
   if (cardFocused && $('grid').firstChild && document.activeElement === document.body)
     $('grid').firstChild.focus();
+  // The drive chips hide with Network.
+  else if (focus && $('storage').contains(focus) && !focus.offsetWidth) focusChip();
+  if (id === 'network') loadNetImgs();
   saveNav();
 }
 function stepFilter(d) {
@@ -2248,7 +2327,7 @@ function renderStorage(drives) {
   if (internal) list.unshift(internal);
   if (driveFilter && !list.some(function (d) { return d.mount === driveFilter; })) driveFilter = '';
   var box = $('storage');
-  box.hidden = !list.length;
+  box.hidden = !list.length || filter === 'network';
   var key = list.map(function (d) { return d.mount; }).join('|');
   if (box.getAttribute('data-key') !== key) {
     var hadFocus = box.contains(document.activeElement);
@@ -2317,7 +2396,7 @@ function renderDrives(all) {
       sw.appendChild(el('span', 'lbl'));
       sw.appendChild(swi);
       swi.onchange = function () { ntfsWrite(card.refs.d.mount, swi); };
-      show.onclick = function () { setDriveFilter(d.mount); setView('library'); focusChip(); };
+      show.onclick = function () { if (filter === 'network') setFilter('all'); setDriveFilter(d.mount); setView('library'); focusChip(); };
       eject.onclick = function () { askEject(d.mount); };
       foot.appendChild(el('span', 'dgames'));
       foot.appendChild(sw);
@@ -2409,7 +2488,7 @@ function renderNet() {
     setText(r.host, s.host + (s.port ? ':' + s.port : ''));
     r.stat.className = 'dstat ' + (s.online ? 'on' : 'off');
     setText(r.stat, '● ' + t(s.online ? 'netOnline' : 'netOffline') + (!s.online && s.error ? ' · ' + s.error : ''));
-    setText(r.pkgs, s.packages ? t('netPkgs', { path: s.packages, n: s.pkgs || 0 }) : t('netNoPkgs'));
+    setText(r.pkgs, s.packages ? t('netPkgs', { path: s.packages, n: s.pkgs || 0 }) + (s.imgs > 0 ? ' · ' + t('netImgs', { n: s.imgs }) : '') : t('netNoPkgs'));
     setText(r.browse, t('netBrowse'));
     r.browse.disabled = !s.online;
     setText(r.edit, t('netEdit'));
@@ -3365,10 +3444,12 @@ async function pollFilesJob() {
     if (r.ok) flJobFirst = false;
   } catch (e) { setBanner('offline', true); }
   renderFilesJob();
+  netJobTick();
   // Two overlapping calls (setView, startFilesJob) must not leave two timer chains.
   clearTimeout(filesTimer);
   if (filesBusy()) filesTimer = setTimeout(pollFilesJob, 1000);
-  else if (was) { flCache = {}; loadFiles(filesDir); schedule(200); }
+  // A job started in the Library: the Files screen loads its folder when it opens.
+  else if (was) { flCache = {}; if (!$('files').hidden) loadFiles(filesDir); schedule(200); }
 }
 $('flrefresh').onclick = function () { flCache = {}; loadFiles(filesDir); };
 $('flup').onclick = function () { if (filesData && filesData.parent != null) loadFiles(filesData.parent); };
@@ -3440,6 +3521,311 @@ function askEject(mount) {
     if (again && (!document.activeElement || document.activeElement === document.body)) again.focus();
   });
 }
+// ---- Library > Network: the .exfat images on the storages (GET /api/network/images), copies to the PS5 and back ----
+var niData = null, niReq = 0, niTimer = null;
+// niJob: the last copy this page saw run (kept after it ended, until Close); niGone: the closed one's id.
+var niJob = null, niGone = null, niPosting = false, niStarted = false;
+function netLibShown() { return filter === 'network' && !$('library').hidden && !document.hidden; }
+// Every 5 s while the section is on screen, else once a minute (the chip's count, a copy started elsewhere).
+function loadNetImgs() {
+  clearTimeout(niTimer);
+  var req = ++niReq;
+  return fetch('/api/network/images', { cache: 'no-store' }).then(function (r) {
+    if (r.ok) return r.json();
+    return r.text().then(function (m) { throw new Error(m || 'HTTP ' + r.status); });
+  }).then(function (d) {
+    if (req !== niReq || !d) return;
+    ['storages', 'images', 'local', 'destinations', 'queue', 'paused'].forEach(function (k) { if (!Array.isArray(d[k])) d[k] = []; });
+    niData = d;
+    live($('nimsg'), null);
+    // The job itself always comes from pollFilesJob: this reply may be older than its last one.
+    // Not while a copy is asked for: one that gets refused is there for a moment too.
+    if (d.job && (d.job.state === 'running' || niStarted) && !filesBusy() && !niPosting) pollFilesJob();
+    renderChips(allGames());
+    renderNetLib();
+  }).catch(function (e) {
+    if (req !== niReq) return;
+    var why = e.message;
+    live($('nimsg'), function () { return t('niLoadFailed', { error: why }); });
+    renderNetLib();
+  }).then(function () {
+    if (req === niReq && !stopped) niTimer = setTimeout(loadNetImgs, niWaiting() ? 2000 : netLibShown() ? 5000 : 60000);
+  });
+}
+// Parts with a dot between; each is isolated, so names, numbers and Arabic text keep their own direction.
+// dir: the direction of translated parts that start with a number (ltr's mark would turn them around).
+function niJoin(node, parts, dir) {
+  parts = parts.filter(Boolean);
+  var sig = (dir || '') + JSON.stringify(parts);
+  if (node._sig === sig) return;
+  node._sig = sig;
+  node.textContent = '';
+  parts.forEach(function (p, i) {
+    if (i) node.appendChild(document.createTextNode(' · '));
+    var part = node.appendChild(el('bdi', null, p));
+    if (dir) part.dir = dir;
+  });
+}
+function niWaiting() { return !!niData && niData.queue.some(function (q) { return !q.error; }); }
+// Why an image's button is off: its copy runs or waits already.
+function niTaken(path) {
+  if (filesBusy() && filesJob.transfer && filesJob.from === path) return t(filesJob.transfer === 'upload' ? 'niSending' : 'niCopying');
+  return niData && niData.queue.some(function (q) { return !q.error && q.path === path; }) ? t('iQueued') : '';
+}
+function niTime(secs) {
+  var s = Math.max(0, Math.round(secs)), h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60);
+  return ltr(h ? h + ' h ' + m + ' min' : m >= 10 ? m + ' min' : m ? m + ' min ' + s % 60 + ' s' : s + ' s');
+}
+function niProto(p) { return NPROTO[p] || p; }
+function niStorage(id) { return ((niData && niData.storages) || []).filter(function (s) { return s.id === id; })[0]; }
+function niStorageName(id) { var s = niStorage(id); return s ? s.name : driveLabel('net://' + id); }
+function niPlace(path) {
+  var root = flRoot(path || '');
+  return /^net:/.test(root) ? niStorageName(root.slice(6)) : driveLabel(root);
+}
+function netLibButtons() {
+  return Array.prototype.filter.call(document.querySelectorAll('#nijob button, #netlib button'), function (b) { return b.offsetWidth > 0 && !b.disabled; });
+}
+function niRows(box, views, btn, cls, onclick, onalt) {
+  var sig = btn + JSON.stringify(views);
+  if (box._sig === sig) return;
+  box._sig = sig;
+  box.textContent = '';
+  views.forEach(function (v) {
+    var row = el('div', 'bprow'), name = el('div', 'bpname'), title = el('b', null, v.name), sub = el('span'), kind = el('span', 'pdkind'), b = el('button', 'small ' + cls, btn);
+    title.dir = 'auto';
+    title.title = v.name;
+    niJoin(sub, v.sub);
+    niJoin(kind, v.kind);
+    name.appendChild(title);
+    name.appendChild(sub);
+    row.appendChild(name);
+    if (v.why) row.appendChild(el('span', 'pdwhy' + (v.err ? ' err' : ''), v.why));
+    if (v.kind.length) row.appendChild(kind);
+    row.appendChild(el('span', 'pdsize', v.size));
+    b.type = 'button';
+    b.disabled = !!v.off;
+    b.title = v.off || '';
+    b.setAttribute('data-id', v.id);
+    b.setAttribute('aria-label', btn + ' ' + v.name);
+    b.onclick = function () { onclick(v.id); };
+    if (v.alt) {
+      var a = el('button', 'small', v.alt);
+      a.type = 'button';
+      a.setAttribute('aria-label', v.alt + ' ' + v.name);
+      a.onclick = function () { onalt(v.id); };
+      row.appendChild(a);
+    }
+    row.appendChild(b);
+    box.appendChild(row);
+    // An open dialog gives the focus back to this row's new button.
+    if (confirmOpener && confirmOpener.getAttribute('data-id') === v.id && !document.body.contains(confirmOpener)) confirmOpener = b;
+  });
+}
+function niMatches(x) {
+  var hay = fold([x.title_name, x.name, x.title_id].join(' '));
+  return !query || fold(query).split(/\s+/).every(function (w) { return hay.indexOf(w) >= 0; });
+}
+// The job's card and, with the Network chip chosen, the two lists. Called with every renderGrid.
+function renderNetLib() {
+  var on = filter === 'network', focus = document.activeElement;
+  var had = focus && ($('nijob').contains(focus) || $('netlib').contains(focus)) ? focus : null, id = had && had.getAttribute('data-id');
+  $('netlib').hidden = !on;
+  $('storage').hidden = on || !$('storage').children.length;
+  renderNetJob();
+  if (on) renderNetLists();
+  // The focused button went (rebuilt, off while a copy runs, hidden): its new self, else the card's button, else the next best.
+  if (!had || $('library').hidden || !$('confirm').hidden || modalOpen()) return;
+  if (document.body.contains(had) && !had.disabled && had.offsetWidth) return;
+  var list = netLibButtons();
+  (list.filter(function (b) { return id && b.getAttribute('data-id') === id; })[0] || list[0] || cards()[0] || $('chips').querySelector('[aria-pressed="true"]')).focus();
+}
+function renderNetLists() {
+  var d = niData || { storages: [], images: [], local: [], queue: [], paused: [] };
+  var folders = d.storages.filter(function (s) { return s.folder; }), scanning = !niData || folders.some(function (s) { return s.scanning; });
+  var images = d.images.filter(niMatches), local = d.local.filter(niMatches), failed = !!$('nimsg')._live;
+  // A copy of this section has its own card: the line is for the Files screen's jobs.
+  $('nibusy').hidden = !filesBusy() || !!filesJob.transfer;
+  // One that waits again is in the queue already.
+  var paused = d.paused.filter(function (p) { return !d.queue.some(function (q) { return !q.error && q.file === p.file; }) && niTaken(p.path) === ''; });
+  $('niqueue').hidden = !d.queue.length && !paused.length;
+  niRows($('nipaused'), paused.map(function (p) {
+    return { id: p.part, name: baseName(p.file), sub: [niPlace(p.path) + (isRtl() ? ' ← ' : ' → ') + niPlace(p.file)], kind: [], size: fmtSize(p.size), why: t('niPaused', { done: fmtSize(p.done) }), alt: t('delete') };
+  }), t('niResume'), 'primary', niResume, niDiscard);
+  niRows($('niwaiting'), d.queue.map(function (q) {
+    return { id: q.id, name: baseName(q.file), sub: [niPlace(q.path) + (isRtl() ? ' ← ' : ' → ') + niPlace(q.file)], kind: [], size: fmtSize(q.size), why: q.error || '', err: !!q.error };
+  }), t('niUnqueue'), '', niUnqueue);
+  // Only the storages with a problem: the others speak through their images.
+  var stat = folders.filter(function (s) { return !s.online || s.error || s.cut; }).map(function (s) {
+    return [s.name, niProto(s.protocol), s.online ? s.folder : t('netOffline'), s.error || (s.cut ? t('niCut') : '')];
+  }), box = $('nistat');
+  while (box.children.length > stat.length) box.removeChild(box.lastChild);
+  stat.forEach(function (p, i) { niJoin(box.children[i] || box.appendChild(el('p', 'dstat off')), p); });
+  niRows($('niremote'), images.map(function (x) {
+    var s = niStorage(x.storage), off = !!s && !s.online;
+    return { id: x.path, name: x.title_name || x.name, sub: [x.title_name ? x.name : '', x.title_id, x.version], kind: [x.storage_name, niProto(x.protocol)],
+      size: fmtSize(x.size), err: off, off: off ? t('netOffline') : niTaken(x.path),
+      why: off ? t('netOffline') : x.local ? t('niHave') : !x.probed ? t('niReading') : '' };
+  }), t('niCopy'), 'primary', function (id) { askNetCopy(id, false); });
+  niRows($('nilocal'), local.map(function (x) {
+    return { id: x.path, name: x.title_name || x.name, sub: [x.title_name ? x.name : '', x.title_id, x.version], kind: [driveLabel(x.drive)],
+      size: fmtSize(x.size), off: niTaken(x.path) || (folders.length ? '' : t('niNoStorage')),
+      why: x.on && x.on.length ? t('niHaveNet', { name: x.on.map(niStorageName).join(', ') }) : '' };
+  }), t('niSend'), '', function (id) { askNetCopy(id, true); });
+  var missing = !!niData && !folders.length;
+  setText($('ninone'), missing ? t('niNoStorage') : !niData && failed ? '' : scanning ? t('niScanning') : d.images.length && !images.length ? t('noGamesMatch', { q: query })
+    : d.images.length ? '' : t('niNone'));
+  $('ninone').hidden = !$('ninone').textContent;
+  $('niopen').hidden = !missing;
+  setText($('nilnone'), !niData ? '' : d.local.length ? t('noGamesMatch', { q: query }) : t('niLocalNone'));
+  $('nilnone').hidden = !niData || local.length > 0;
+}
+function niPausedOne(id) { return ((niData && niData.paused) || []).filter(function (p) { return p.part === id; })[0]; }
+function niResume(id) {
+  var p = niPausedOne(id);
+  if (!p || niPosting) return;
+  niPosting = true;
+  fetch('/api/network/copy', { method: 'POST', body: JSON.stringify({ path: p.path, to: p.to }) }).then(function (r) {
+    if (!r.ok) return r.text().then(function (m) { throw new Error(m || 'HTTP ' + r.status); });
+    niPosting = false;
+    live($('nimsg'), null);
+    if (r.status === 202) return loadNetImgs();
+    filesJob = niJob = niGone = null;
+    niStarted = true;
+    return pollFilesJob();
+  }).catch(function (e) {
+    niPosting = false;
+    // After the reload, which clears the line.
+    loadNetImgs().then(function () { live($('nimsg'), function () { return t('flFailed', { error: e.message }); }); });
+  });
+}
+function niDiscard(id) {
+  var p = niPausedOne(id);
+  if (!p) return;
+  ask(t('niDiscardTitle'), t('niDiscardText', { name: baseName(p.file), done: fmtSize(p.done) }), t('delete'), function () {
+    fetch('/api/network/discard', { method: 'POST', body: id }).then(loadNetImgs, loadNetImgs);
+  });
+}
+function niUnqueue(id) {
+  fetch('/api/network/unqueue', { method: 'POST', body: String(id) }).then(loadNetImgs, loadNetImgs);
+}
+function renderNetJob() {
+  var j = niJob;
+  $('nijob').hidden = !j || niGone === j.id;
+  if ($('nijob').hidden) return;
+  var run = j.state === 'running', total = j.total_bytes || 0, pct = total ? Math.max(0, Math.min(100, Math.floor(j.done_bytes / total * 100))) : 0;
+  var ending = run && total > 0 && j.done_bytes >= total;
+  if (j.state === 'done') pct = 100;
+  setText($('niname'), baseName(j.from));
+  setText($('nisub'), niPlace(j.from) + (isRtl() ? ' ← ' : ' → ') + niPlace(j.to));
+  $('niphase').className = 'ijob-phase' + (j.state === 'error' ? ' err' : '');
+  setText($('niphase'), t(ending ? 'niFinishing' : run ? (j.transfer === 'upload' ? 'niSending' : 'niCopying')
+    : j.state === 'done' ? 'niDone' : j.state === 'cancelled' ? 'flStateCancelled' : 'niFailed'));
+  $('nifill').style.width = pct + '%';
+  niJoin($('ninums'), j.state === 'error' ? [j.error || t('niFailed')] : j.state === 'cancelled' ? [t(j.kept ? 'niStoppedKept' : 'niStopped')] : j.state === 'done' ? [fmtSize(total)]
+    : [t('iBytes', { done: fmtSize(j.done_bytes), total: fmtSize(total) }), !ending && j.speed > 0 ? t('niSpeed', { speed: fmtSize(j.speed) }) : '',
+      ending ? '' : j.eta != null ? t('niEta', { time: niTime(j.eta) }) : t('niEtaWait')], run ? (isRtl() ? 'rtl' : 'ltr') : '');
+  setText($('nipct'), run || j.state === 'done' ? pct + '%' : '');
+  $('nistop').hidden = !run;
+  $('niclose').hidden = run;
+}
+// After each pollFilesJob. A copy that had ended before this page saw it run (or started it) is not shown.
+function netJobTick() {
+  var j = filesJob, mine = j && j.transfer && (j.state === 'running' || (niJob && niJob.id === j.id) || niStarted);
+  var was = !!niJob && niJob.state === 'running';
+  if (mine) {
+    if (j.state === 'running' && niGone === j.id) niGone = null; // the payload restarted and counts its jobs again
+    was = was || niStarted;
+    niStarted = false;
+    niJob = j;
+  } else if (was) niJob = null; // the payload restarted, or another job followed between two polls
+  renderNetLib();
+  if (was && !(niJob && niJob.state === 'running')) { loadNetImgs(); schedule(200); }
+}
+// The places a copy can go: the drives with a scan path, or the storages with a folder. why: what rules one out.
+function niTargets(x, up) {
+  if (up) return niData.storages.filter(function (s) { return s.folder; }).map(function (s) {
+    return { id: s.id, name: s.name + ' · ' + niProto(s.protocol), dir: s.folder, free: s.free,
+      why: !s.online ? t('netOffline') : s.error ? s.error : (x.on || []).indexOf(s.id) >= 0 ? t('niExists') : s.free != null && s.free < x.size ? t('niNoSpace') : '' };
+  });
+  return niData.destinations.map(function (d) {
+    var to = d.folder && joinPath(d.folder, x.name).toLowerCase();
+    var there = !!to && ((x.local || '').toLowerCase() === to || niData.local.some(function (l) { return l.path.toLowerCase() === to; }));
+    return { id: d.mount, name: driveLabel(d.mount), dir: d.folder, free: d.free,
+      why: !d.folder ? t('niNoFolder') : there ? t('niExists') : d.fat32 && x.size >= 4294967296 ? t('niFat32')
+        : d.free < x.size + (niData.reserve || 0) ? t('niNoSpace') : '' };
+  });
+}
+// The destination dialog; after a refusal it opens again with the reason (err) and the place chosen before (sel).
+function askNetCopy(path, up, err, sel) {
+  var x = ((niData && (up ? niData.local : niData.images)) || []).filter(function (i) { return i.path === path; })[0];
+  if (!x || niPosting) return;
+  var list = niTargets(x, up), ok = list.filter(function (d) { return !d.why; }), btns = [], box = $('cextra');
+  if (!ok.some(function (d) { return d.id === sel; })) sel = ok.length ? ok[0].id : null;
+  function sync() { btns.forEach(function (b, i) { b.setAttribute('aria-checked', String(list[i].id === sel)); }); }
+  ask(t('niPickTitle', { name: x.title_name || x.name }), t('niPickText', { size: fmtSize(x.size) }), t(filesBusy() || niWaiting() ? 'niQueue' : up ? 'niSend' : 'niCopy'), async function () {
+    niPosting = true;
+    try {
+      var r = await fetch('/api/network/copy', { method: 'POST', body: JSON.stringify({ path: path, to: sel }) });
+      if (!r.ok) throw new Error((await r.text()) || 'HTTP ' + r.status);
+      niPosting = false;
+      if (r.status === 202) { loadNetImgs(); return; } // it waits for the running job
+      // The server's job is this copy now, whatever its id: a restarted payload counts from 1 again.
+      filesJob = niJob = niGone = null;
+      niStarted = true;
+      pollFilesJob();
+    } catch (e) {
+      var why = e.message;
+      niPosting = false;
+      loadNetImgs();
+      // Not over another dialog or screen opened meanwhile.
+      if ($('confirm').hidden && !modalOpen() && netLibShown()) askNetCopy(path, up, why, sel);
+    }
+  });
+  $('cyes').className = 'primary';
+  $('cyes').disabled = sel == null;
+  if (err) box.appendChild(el('div', 'm-err nierr', t('flFailed', { error: err })));
+  var group = el('div');
+  group.setAttribute('role', 'radiogroup');
+  group.setAttribute('aria-labelledby', 'ctitle');
+  list.forEach(function (d) {
+    var b = el('button', 'nidest'), name = el('span', 'nidn'), free = el('span', 'nidf', d.free == null || !d.dir ? '' : t('niFree', { free: fmtSize(d.free) }));
+    b.type = 'button';
+    b.setAttribute('role', 'radio');
+    b.disabled = !!d.why;
+    name.appendChild(el('b', null, d.name));
+    if (d.dir) name.appendChild(el('span', null, d.dir)).dir = 'ltr';
+    if (d.why) free.appendChild(el('i', null, d.why));
+    b.appendChild(name);
+    b.appendChild(free);
+    b.onclick = function () { sel = d.id; sync(); };
+    btns.push(b);
+    group.appendChild(b);
+  });
+  box.appendChild(group);
+  box.hidden = false;
+  sync();
+  btns.forEach(function (b, i) { if (list[i].id === sel) b.focus(); });
+}
+$('nirefresh').onclick = function () {
+  fetch('/api/network/refresh', { method: 'POST' }).catch(function () {});
+  setTimeout(loadNetImgs, 800);
+};
+$('niopen').onclick = function () {
+  setView('drives');
+  var tab = document.querySelector('#dtabs [data-dtab="net"]');
+  tab.click();
+  tab.focus();
+};
+$('nistop').onclick = function () {
+  var id = niJob.id;
+  ask(t('niStopTitle'), t(niJob.keeps ? 'niStopKeeps' : 'niStopText', { name: baseName(niJob.from) }), t('flStop'), function () {
+    // It may have ended while the dialog was open: another job must not be stopped.
+    if (niJob && niJob.id === id && niJob.state === 'running') fetch('/api/files/cancel', { method: 'POST' }).then(pollFilesJob, pollFilesJob);
+  });
+  setText($('cno'), t('niKeep'));
+};
+$('niclose').onclick = function () { niGone = niJob.id; renderNetLib(); };
 // ---- Install: GET /api/install, fetched while the Install screen is open or an install runs ----
 var inst = null, instReq = 0, instKey = '', instLoadErr = false;
 var IKINDS = { game: 'kGame', update: 'kUpdate', patch: 'kPatch', dlc: 'szDlc' };
@@ -3812,7 +4198,7 @@ function renderGrid(games) {
   });
   var empty = $('empty'), any = games.some(function (g) { return g && g.title_id; });
   // While start-up waits for ShadowMount+ to stop, the banner explains the empty library.
-  empty.hidden = count > 0 || !!(state && state.waiting);
+  empty.hidden = count > 0 || !!(state && state.waiting) || filter === 'network';
   setText(empty.querySelector('h2'), !any ? t('noGames') : query ? t('noGamesMatch', { q: query }) : driveFilter ? t('noGamesDrive') : t('noGamesType'));
   var paragraphs = empty.querySelectorAll('p');
   for (var i = 0; i < paragraphs.length; i++) paragraphs[i].hidden = any;
@@ -3821,6 +4207,7 @@ function renderGrid(games) {
     else if (grid.firstChild) grid.firstChild.focus();
     else focusChip();
   }
+  renderNetLib();
 }
 
 function modalOpen() { return !$('modal').hidden; }
@@ -4148,14 +4535,14 @@ function closeConfirm() {
   syncInert();
   var back = confirmOpener;
   confirmOpener = null;
-  if (back && document.body.contains(back) && !back.disabled) back.focus();
+  if (back && document.body.contains(back) && !back.disabled && back.offsetWidth) back.focus();
   else if (modalOpen()) $('m-close').focus();
   else focusChip();
 }
 var confirmNo = null;
 function ask(title, message, yes, fn) {
   $('cyes').className = 'danger';
-  $('cyes').hidden = false;
+  $('cyes').hidden = $('cyes').disabled = false;
   setText($('cno'), t('cancel'));
   confirmNo = null;
   $('cextra').hidden = true;
@@ -4198,7 +4585,7 @@ function unCopies(g, lists) {
 }
 function confirmFocusables() {
   var boxes = [].slice.call($('cextra').querySelectorAll('input, button'));
-  return boxes.concat([$('cno'), $('cyes')]).filter(function (b) { return b.offsetWidth > 0; });
+  return boxes.concat([$('cno'), $('cyes')]).filter(function (b) { return b.offsetWidth > 0 && !b.disabled; });
 }
 function askUninstall(g, lists) {
   var copies = unCopies(g, lists), boxes = [], note = el('div', 'unnote');
@@ -4363,7 +4750,7 @@ async function poll() {
     syncInstall();
     // First state: the tab and game from the address; later ones keep it in step (a drive filter
     // drops itself when its drive goes).
-    if (!navReady) restoreNav(); else saveNav();
+    if (!navReady) { restoreNav(); loadNetImgs(); } else saveNav();
     if (typeof renderSettingsInfo === 'function') renderSettingsInfo();
     if (!$('fan').hidden) renderFanCfg();
     var lines = Array.isArray(state.log) ? state.log : [];
@@ -4378,7 +4765,7 @@ async function poll() {
   // A hidden page (another tab, a game in front) polls slowly; visibilitychange polls at once.
   if (!stopped) schedule(document.hidden ? 15000 : 2000);
 }
-document.addEventListener('visibilitychange', function () { if (!document.hidden) schedule(0); });
+document.addEventListener('visibilitychange', function () { if (!document.hidden) { schedule(0); if (netLibShown()) loadNetImgs(); } });
 
 // The new copy had 2 minutes to answer with its version (polls failing or not): show the error.
 function updTimedOut() {
@@ -4911,6 +5298,7 @@ function setView(v) {
   if (v === 'rules') loadRules(rulesDir);
   if (v === 'files') { loadFiles(filesDir); pollFilesJob(); }
   if (v === 'install') loadInstall();
+  if (v === 'library' && navReady && filter === 'network') loadNetImgs();
   if (v === 'drives' && dtab === 'net') loadNet();
   renderInstallTab();
   saveNav();
@@ -4947,7 +5335,7 @@ function moveInGrid(card, key) {
   if (key === 'ArrowRight' && i % cols === cols - 1) return;
   var j = key === 'ArrowLeft' ? i - 1 : key === 'ArrowRight' ? i + 1 :
     key === 'ArrowUp' ? i - cols : i + cols;
-  if (key === 'ArrowUp' && j < 0) { $('q').focus(); return; }
+  if (key === 'ArrowUp' && j < 0) { (netLibButtons().pop() || $('q')).focus(); return; }
   if (key === 'ArrowDown' && j >= list.length) {
     if (Math.floor(i / cols) < Math.floor((list.length - 1) / cols)) j = list.length - 1;
     else return;
@@ -4957,22 +5345,32 @@ function moveInGrid(card, key) {
 function moveInSeg(btn, key) {
   var seg = btn.parentNode;
   if (key === 'ArrowLeft' || key === 'ArrowRight') {
-    var sib = key === 'ArrowLeft' ? btn.previousElementSibling : btn.nextElementSibling;
+    var sib = btn;
+    do sib = key === 'ArrowLeft' ? sib.previousElementSibling : sib.nextElementSibling; while (sib && sib.hidden);
     if (sib) sib.focus();
     else if (key === 'ArrowLeft') focusRail();
   } else if (key === 'ArrowDown') $('q').focus();
   else if (key === 'ArrowUp' && bannerButtons().length) bannerButtons()[0].focus();
 }
+// Under the search row: the copy job's card, the Network lists, or the first game.
+function belowSearch() { return netLibButtons()[0] || cards()[0]; }
 // The drive chips: row 2, right of the search field.
 function storageRow() {
-  return Array.prototype.slice.call(document.querySelectorAll('#storage button')).filter(function (b) { return !b.hidden; });
+  return Array.prototype.slice.call(document.querySelectorAll('#storage button')).filter(function (b) { return b.offsetWidth > 0; });
 }
 function moveInStorage(btn, key) {
   var row = storageRow(), i = row.indexOf(btn);
   if (key === 'ArrowRight' && row[i + 1]) row[i + 1].focus();
   else if (key === 'ArrowLeft') { if (row[i - 1]) row[i - 1].focus(); else $('q').focus(); }
-  else if (key === 'ArrowDown' && cards()[0]) cards()[0].focus();
+  else if (key === 'ArrowDown' && belowSearch()) belowSearch().focus();
   else if (key === 'ArrowUp') focusChip();
+}
+// The copy job's card and the Network lists: one button a line, from the search field down to the games.
+function moveInNetLib(btn, key) {
+  var list = netLibButtons(), i = list.indexOf(btn);
+  if (key === 'ArrowLeft') focusRail();
+  else if (key === 'ArrowUp') (list[i - 1] || $('q')).focus();
+  else if (key === 'ArrowDown' && (list[i + 1] || cards()[0])) (list[i + 1] || cards()[0]).focus();
 }
 // Storage screen: Up/Down walk the drive cards' buttons, Left/Right within a card, Left off the first goes to the rail.
 function moveInDrives(t, key, id) {
@@ -5154,7 +5552,7 @@ document.addEventListener('keydown', function (e) {
   }
   if ($('install').contains(t)) { e.preventDefault(); moveInDrives(t, k, 'install'); return; }
   if (t === $('q')) {
-    if (k === 'ArrowDown' && cards().length) { e.preventDefault(); cards()[0].focus(); }
+    if (k === 'ArrowDown' && belowSearch()) { e.preventDefault(); belowSearch().focus(); }
     else if (k === 'ArrowUp') { e.preventDefault(); focusChip(); }
     else if (k === 'ArrowLeft' && caretAtStart(t)) { e.preventDefault(); focusRail(); }
     else if (k === 'ArrowRight' && t.selectionStart === t.value.length && storageRow()[0]) { e.preventDefault(); storageRow()[0].focus(); }
@@ -5162,6 +5560,7 @@ document.addEventListener('keydown', function (e) {
   }
   if (typing) return;
   if (document.querySelector('.rail').contains(t)) { e.preventDefault(); moveInRail(t, k); }
+  else if ($('nijob').contains(t) || $('netlib').contains(t)) { e.preventDefault(); moveInNetLib(t, k); }
   else if (t.classList.contains('card')) { e.preventDefault(); moveInGrid(t, k); }
   else if (t.classList.contains('seg-opt')) { e.preventDefault(); moveInSeg(t, k); }
   else if (t.parentNode && t.parentNode.id === 'storage') { e.preventDefault(); moveInStorage(t, k); }
@@ -5181,7 +5580,7 @@ function renderAll() {
   applyUi(uiNow);
   fillLangSelect();
   setText($('logtoggle'), t(logOpen ? 'hideLog' : 'showLog'));
-  ['offline', 'lowspace', 'paused', 'smsg', 'fmsg', 'eject', 'amprstatus', 'amprmsg', 'hdmsg', 'dmsg', 'srmsg', 'flmsg', 'imsg', 'scanstt'].forEach(function (id) { if ($(id)._live) live($(id), $(id)._live); });
+  ['offline', 'lowspace', 'paused', 'smsg', 'fmsg', 'eject', 'amprstatus', 'amprmsg', 'hdmsg', 'dmsg', 'srmsg', 'flmsg', 'imsg', 'nimsg', 'scanstt'].forEach(function (id) { if ($(id)._live) live($(id), $(id)._live); });
   renderUpdate();
   if (state) {
     var games = Array.isArray(state.games) ? state.games : [];

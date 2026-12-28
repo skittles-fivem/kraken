@@ -9,6 +9,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::time::Instant;
 
 /// (HTTP code, message) of a refusal.
 pub type Fail = (u16, String);
@@ -397,12 +398,13 @@ fn text(p: &Path) -> String {
     p.to_string_lossy().into_owned()
 }
 
-/// A netfs error as a refusal: 400 a bad path, 404 not there, 409 refused by the drive, else 500.
+/// A netfs error as a refusal: 400 a bad path, 404 not there, 409 refused by the drive, 503 the storage does not answer, else 500.
 fn net_fail(e: &Error, what: impl std::fmt::Display) -> Fail {
     let code = match e.kind() {
         ErrorKind::InvalidInput => 400,
         ErrorKind::NotFound => 404,
         ErrorKind::Unsupported | ErrorKind::AlreadyExists | ErrorKind::PermissionDenied => 409,
+        _ if crate::netfs::away(e) => 503,
         _ => 500,
     };
     (code, format!("{what}: {e}"))
@@ -443,11 +445,16 @@ fn vroot(p: &Path) -> bool {
     crate::netfs::storage_of(&s) == Some(s.trim_end_matches('/'))
 }
 
+/// Whether `p` is a storage's root, a share or an export.
+fn root(p: &Path) -> Result<bool, Fail> {
+    crate::netfs::is_root(&text(p)).map_err(|e| net_fail(&e, p.display()))
+}
+
 /// A virtual source: there, and not a storage's root (`change`: nor a share, an export or above one).
 fn vcheck(from: &str, change: bool) -> Result<PathBuf, Fail> {
     crate::netfs::stat(from).map_err(|e| net_fail(&e, from))?;
     let p = PathBuf::from(from);
-    if vroot(&p) || (change && crate::netfs::is_root(from)) {
+    if vroot(&p) || (change && root(&p)?) {
         return Err(refuse(format!("{from} is the root of a drive")));
     }
     Ok(p)
@@ -456,7 +463,10 @@ fn vcheck(from: &str, change: bool) -> Result<PathBuf, Fail> {
 /// [`place`] on a storage: a name in a folder that exists. Returns the parent and the target.
 fn vplace(to: &str) -> Result<(PathBuf, PathBuf), Fail> {
     let t = PathBuf::from(to.trim_end_matches('/'));
-    let up = t.parent().filter(|_| !crate::netfs::is_root(&text(&t))).ok_or_else(|| refuse(format!("{to}: not a file or folder name")))?;
+    let up = t.parent().filter(|_| !vroot(&t)).ok_or_else(|| refuse(format!("{to}: not a file or folder name")))?;
+    if root(&t)? {
+        return Err(refuse(format!("{to}: not a file or folder name")));
+    }
     match crate::netfs::stat(&text(up)) {
         Ok(e) if e.dir => Ok((up.to_path_buf(), t.clone())),
         Ok(_) => Err(refuse(format!("{} is not a folder", up.display()))),
@@ -504,8 +514,10 @@ fn vmkdir(path: &str) -> Result<(), Fail> {
 /// [`rename`] on a storage: netfs::rename, never over what is there `guard`: [`job_guard`].
 fn vrename(path: &str, name: &str, guard: &[PathBuf]) -> Result<PathBuf, Fail> {
     let p = PathBuf::from(path.trim_end_matches('/'));
-    let to = p.parent().filter(|_| !crate::netfs::is_root(&text(&p))).map(|d| d.join(name))
-        .ok_or_else(|| refuse(format!("{path} is the root of a drive, a share or an export")))?;
+    let to = match p.parent() {
+        Some(d) if !root(&p)? => d.join(name),
+        _ => return Err(refuse(format!("{path} is the root of a drive, a share or an export"))),
+    };
     crate::netfs::stat(path).map_err(|e| net_fail(&e, path))?;
     vguard(&p, true, guard)?;
     vguard(&to, false, guard)?;
@@ -667,6 +679,19 @@ struct Job {
     total_files: u64,
     current: String,
     error: Option<String>,
+    /// "download" | "upload" of an image between the Library's Network section and the console ([`transfer`]).
+    transfer: Option<&'static str>,
+    rate: crate::netimg::Rate,
+    /// Stop was asked for ([`cleanup`] clears `CANCEL`).
+    stopped: bool,
+    /// It was rest mode that asked, not the user.
+    rest: bool,
+    /// Where a transfer went on from.
+    began: u64,
+    /// Its part is kept: the copy can go on.
+    kept: bool,
+    /// It would be, on a Stop.
+    keeps: bool,
 }
 
 /// The running job, or the last one until the next starts. ponytail: one job at a time.
@@ -684,10 +709,20 @@ fn with(f: impl FnOnce(&mut Job)) {
     }
 }
 
+/// `n` more bytes copied.
+fn progress(n: usize) {
+    with(|j| {
+        j.done_bytes += n as u64;
+        j.rate.add(Instant::now(), j.done_bytes);
+    });
+}
+
 pub fn status() -> Value {
+    let speed = |j: &Job| if j.state == "running" { j.rate.speed(Instant::now(), j.done_bytes) } else { 0 };
     match job().as_ref() {
         None => Value::Null,
         Some(j) => json!({
+            "kept": j.kept, "keeps": j.keeps, "transfer": j.transfer, "speed": speed(j), "eta": crate::netimg::eta(j.done_bytes, j.total_bytes, speed(j)),
             "id": j.id, "op": j.op, "from": j.from, "to": j.to, "state": j.state, "done_bytes": j.done_bytes,
             "total_bytes": j.total_bytes, "done_files": j.done_files, "total_files": j.total_files,
             "current": j.current, "error": j.error,
@@ -715,8 +750,21 @@ pub fn uses(prefix: &str) -> bool {
 }
 
 pub fn cancel() -> bool {
+    stop(false)
+}
+
+/// [`cancel`] by rest mode: a copy that the user did not stop goes on after the wake.
+pub fn cancel_for_rest() -> bool {
+    stop(true)
+}
+
+fn stop(rest: bool) -> bool {
     let running = active();
     if running {
+        with(|j| {
+            j.rest = rest && !j.stopped;
+            j.stopped = true;
+        });
         CANCEL.store(true, Ordering::SeqCst);
     }
     running
@@ -800,7 +848,7 @@ fn copy_file(src: &Path, dst: &Path) -> io::Result<()> {
                 break;
             }
             w.write_all(&buf[..n]).map_err(at(dst))?;
-            with(|j| j.done_bytes += n as u64);
+            progress(n);
         }
         w.sync_all().map_err(at(dst))
     })();
@@ -819,6 +867,9 @@ struct Synced(File);
 impl crate::netfs::WriteSeq for Synced {
     fn write(&mut self, buf: &[u8]) -> io::Result<()> {
         self.0.write_all(buf)
+    }
+    fn sync(&mut self) -> io::Result<()> {
+        self.0.sync_all()
     }
     fn finish(self: Box<Self>) -> io::Result<()> {
         self.0.sync_all()
@@ -850,7 +901,7 @@ fn copy_net(src: &Path, dst: &Path) -> io::Result<()> {
             }
             w.write(&buf[..n]).map_err(at(dst))?;
             off += n as u64;
-            with(|j| j.done_bytes += n as u64);
+            progress(n);
         }
         Ok(())
     })();
@@ -951,7 +1002,7 @@ fn remove_tree(p: &Path) -> io::Result<()> {
 /// Deletes `p` unless it became a volume's root since the plan (a mount there is never emptied).
 fn delete(p: &Path) -> io::Result<()> {
     if virt(p) {
-        if crate::netfs::is_root(&text(p)) {
+        if crate::netfs::is_root(&text(p)).map_err(at(p))? {
             return Err(Error::other(format!("{} is the root of a drive, a share or an export; nothing deleted", p.display())));
         }
         return remove_tree(p);
@@ -1008,7 +1059,7 @@ fn unpack_into(tree: &mut dyn ps5upload_fpkg::source::SourceTree, files: &[(Stri
             }
             w.write_all(&part).map_err(at(&out))?;
             off += part.len() as u64;
-            with(|j| j.done_bytes += part.len() as u64);
+            progress(part.len());
         }
         w.sync_all().map_err(at(&out))?;
         with(|j| j.done_files += 1);
@@ -1026,6 +1077,8 @@ enum Plan {
     Move(PathBuf, PathBuf, Way),
     Unpack(PathBuf, Fs, PathBuf),
     Delete(PathBuf),
+    /// One image to or from a network storage ([`transfer`]).
+    Transfer(PathBuf, PathBuf),
 }
 
 enum Way {
@@ -1221,7 +1274,541 @@ fn run(plan: &Plan) -> io::Result<()> {
             copy_all(from, to, merge, false)
         }
         Plan::Unpack(image, fs_, to) => unpack(image, *fs_, to),
+        Plan::Transfer(from, to) => transfer_now(from, to),
     }
+}
+
+// ---- image transfers (DESIGN.md "Network images") ----
+
+/// The hidden files transfers write to: one of a copy that was cut off is written on later or removed.
+const PARTS_FILE: &str = "/data/krakenmount/transfers.json";
+/// How often a copy is synced and the point it can go on from saved.
+const CHECKPOINT: u64 = 256 << 20;
+/// The same on a storage when the line is slow: after a break nothing more can be saved there, so a line that breaks
+/// often would never get to the next point.
+const CHECKPOINT_NET: (u64, std::time::Duration) = (64 << 20, std::time::Duration::from_secs(10));
+/// Pieces of [`CHUNK`] read ahead of the writer.
+const AHEAD: usize = 2;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Part {
+    pub part: String,
+    pub from: String,
+    pub to: String,
+    /// The source as it was: another one is never continued.
+    pub size: u64,
+    mtime: i64,
+    /// The bytes that are on the drive for sure.
+    pub safe: u64,
+    /// To be continued; else a sweep removes it.
+    pub keep: bool,
+}
+
+impl Part {
+    fn json(&self) -> Value {
+        json!({"part": self.part, "from": self.from, "to": self.to, "size": self.size, "mtime": self.mtime, "safe": self.safe, "keep": self.keep})
+    }
+
+    /// Only names a transfer makes: a damaged or edited file never gets anything else written or removed.
+    fn parse(v: &Value) -> Option<Part> {
+        let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
+        // Up to the first test build the list held plain paths.
+        let part = v.as_str().map_or_else(|| s("part"), String::from);
+        let (from, to, size, safe) = (s("from"), s("to"), v["size"].as_u64().unwrap_or(0), v["safe"].as_u64().unwrap_or(0));
+        let beside = Path::new(&part).parent() == Path::new(&to).parent();
+        let keep = v["keep"] == true && beside && !from.is_empty() && safe > 0 && safe <= size;
+        crate::netimg::is_part(&part).then(|| Part { part, from, to, size, mtime: v["mtime"].as_i64().unwrap_or(0), safe, keep })
+    }
+}
+
+#[derive(Default)]
+struct Parts {
+    /// None until read from [`PARTS_FILE`].
+    list: Option<Vec<Part>>,
+    /// The running transfer's own: a sweep leaves it alone.
+    now: Option<String>,
+}
+
+fn parts() -> std::sync::MutexGuard<'static, Parts> {
+    static P: Mutex<Parts> = Mutex::new(Parts { list: None, now: None });
+    P.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Parts {
+    fn list(&mut self) -> &mut Vec<Part> {
+        self.list.get_or_insert_with(|| match fs::read(PARTS_FILE) {
+            Ok(b) => serde_json::from_slice::<Vec<Value>>(&b).unwrap_or_else(|e| {
+                log!("files: {PARTS_FILE}: {e}, ignored");
+                Vec::new()
+            }).iter().filter_map(Part::parse).collect(),
+            Err(_) => Vec::new(),
+        })
+    }
+
+    /// Refused while the file is there but can't be read: saving over it would forget parts nobody else knows of.
+    fn readable(&self) -> io::Result<()> {
+        match (&self.list, fs::read(PARTS_FILE)) {
+            (None, Err(e)) if e.kind() != ErrorKind::NotFound => Err(Error::new(e.kind(), format!("{PARTS_FILE}: {e}"))),
+            _ => Ok(()),
+        }
+    }
+
+    fn save(&mut self) -> io::Result<()> {
+        let bytes = Value::Array(self.list().iter().map(Part::json).collect()).to_string();
+        crate::sys::write_atomic(PARTS_FILE, format!("{PARTS_FILE}.tmp"), bytes.as_bytes(), None, true)
+    }
+
+    fn logged_save(&mut self) {
+        if let Err(e) = self.save() {
+            log!("files: {PARTS_FILE}: {e}");
+        }
+    }
+
+    fn drop_part(&mut self, part: &str) {
+        self.list().retain(|p| p.part != part);
+        self.logged_save();
+    }
+
+    fn change(&mut self, part: &str, f: impl FnOnce(&mut Part)) {
+        if let Some(p) = self.list().iter_mut().find(|p| p.part == part) {
+            f(p);
+        }
+        self.logged_save();
+    }
+}
+
+/// The copies that stopped and can go on, without the running one.
+pub fn paused() -> Vec<Part> {
+    let mut p = parts();
+    let now = p.now.clone();
+    if p.readable().is_err() {
+        return Vec::new();
+    }
+    p.list().iter().filter(|x| x.keep && Some(&x.part) != now.as_ref()).cloned().collect()
+}
+
+/// As a new start: the record is read again (tests/netcopy).
+#[cfg(test)]
+pub fn reread() {
+    *parts() = Parts::default();
+}
+
+/// Gives a paused copy up: its part is removed now, or by a sweep when its drive or storage is back.
+pub fn discard(part: &str) -> bool {
+    {
+        let mut p = parts();
+        let running = p.now.as_deref() == Some(part);
+        if running || p.readable().is_err() || !p.list().iter().any(|x| x.part == part && x.keep) {
+            return false;
+        }
+        p.change(part, |x| x.keep = false);
+    }
+    remove_part(part);
+    true
+}
+
+/// Whether the copy is whole at its place though its record says it is not: the power went, or the answer to the
+/// rename was lost, right after it. The record goes then.
+pub fn landed(to: &str) -> bool {
+    let done: Vec<Part> = paused().into_iter().filter(|p| p.to == to).collect();
+    done.iter().any(|p| {
+        let yes = crate::netfs::stat(to).is_ok_and(|e| !e.dir && e.size == p.size) && part_gone(&p.part);
+        if yes {
+            log!("files: {to} is whole");
+            parts().drop_part(&p.part);
+        }
+        yes
+    })
+}
+
+/// Removes a part nobody goes on with, and its record once it is gone for sure.
+fn remove_part(part: &str) {
+    // Looked at after the removal too: SMB says yes and deletes once the last session with the file open is gone.
+    let gone = part_names(part).iter().all(|p| part_gone(p) || (crate::netfs::remove(p)
+        .inspect(|()| log!("files: removed {p}, left by a transfer that was cut off")).is_ok() && part_gone(p)));
+    if gone {
+        parts().drop_part(part);
+    }
+}
+
+/// Whether nothing is at `p` for sure: its drive is mounted, or its folder on the storage reads (a NAS whose pool is
+/// not mounted yet answers "not found" for everything in it).
+fn part_gone(p: &str) -> bool {
+    let path = Path::new(p);
+    let there = || match crate::netfs::is_virtual(p) {
+        true => path.parent().is_some_and(|d| matches!(kind(d), Ok(Some(true)))),
+        false => root_of(path).is_some_and(|r| crate::storage::is_mounted(&r.to_string_lossy())),
+    };
+    // Asked again after the look: an unmount in between shows an empty folder.
+    there() && matches!(kind(path), Err(e) if e.kind() == ErrorKind::NotFound) && there()
+}
+
+/// A part and, on a storage, the name a Dump Forge may still have it under.
+fn part_names(part: &str) -> Vec<String> {
+    let peer = crate::netimg::peer_name(part).filter(|_| crate::netfs::is_virtual(part));
+    std::iter::once(part.to_string()).chain(peer).collect()
+}
+
+/// Removes the parts nobody goes on with and the records of copies that ended well after all (the netfs thread, each tick; nothing to do most of the time).
+/// ponytail: a part on a USB drive is forgotten when another drive sits in its slot.
+pub fn sweep() {
+    let todo: Vec<Part> = {
+        let mut p = parts();
+        if p.readable().is_err() {
+            return;
+        }
+        let now = p.now.clone();
+        p.list().iter().filter(|x| Some(&x.part) != now.as_ref()).cloned().collect()
+    };
+    if todo.is_empty() {
+        return;
+    }
+    // One that can't be removed now is not asked for on every tick.
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    {
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        if last.is_some_and(|t| t.elapsed().as_secs() < 30) {
+            return;
+        }
+        *last = Some(Instant::now());
+    }
+    for Part { part, to, keep, .. } in todo {
+        // Drives are about to go: rest mode, a shutdown, an eject.
+        if crate::shutdown::stopping() {
+            return;
+        }
+        if !crate::netfs::is_virtual(&part) && crate::install::ejecting(Path::new(&part)) {
+            continue;
+        }
+        if let Some(id) = part.strip_prefix("net://").and_then(|r| r.split('/').next()) {
+            if crate::netfs::store::forgotten(id) {
+                parts().drop_part(&part);
+                continue;
+            }
+            if !crate::netfs::store::online(id) {
+                continue;
+            }
+        }
+        // One that fails is tried again later; a drive that is out or read only stays quiet.
+        if keep {
+            landed(&to);
+        } else {
+            remove_part(&part);
+        }
+    }
+}
+
+/// The source is not the one the copy began with, or the copy is not whole: nothing of it is of use.
+#[derive(Debug)]
+struct Changed(String);
+
+impl std::fmt::Display for Changed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Changed {}
+
+fn changed(m: String) -> Error {
+    Error::new(ErrorKind::InvalidData, Changed(m))
+}
+
+/// How long a finished copy waits for a storage that dropped off just then (longer than its check takes to come round).
+const SETTLE: std::time::Duration = std::time::Duration::from_secs(90);
+
+/// Checks the finished `part` against the source and gives it its name. A lost connection is waited out: hours of
+/// copying are not thrown away for it.
+fn settle(from: &Path, before: (u64, i64), part: &Path, to: &Path) -> io::Result<()> {
+    let t0 = Instant::now();
+    let mut asked = false;
+    loop {
+        cancelled()?;
+        let r = (|| {
+            let gone = |p: &Path| matches!(crate::netfs::stat(&text(p)), Err(e) if e.kind() == ErrorKind::NotFound);
+            // The answer to an earlier rename was lost, but it was done.
+            if asked && gone(part) && crate::netfs::stat(&text(to)).is_ok_and(|e| e.size == before.0) {
+                return Ok(());
+            }
+            let (after, made) = (crate::netfs::stat(&text(from)).map_err(at(from))?, crate::netfs::stat(&text(part)).map_err(at(part))?);
+            if (after.size, after.mtime) != before || made.size != before.0 {
+                return Err(changed(format!("{} changed while it was copied, or the copy is not whole ({} of {} bytes)", from.display(), made.size, before.0)));
+            }
+            asked = true;
+            rename_new(part, to)
+        })();
+        match r {
+            Err(e) if crate::netfs::away(&e) && t0.elapsed() < SETTLE => log!("files: {e}; tried again"),
+            r => return r,
+        }
+        for _ in 0..12 {
+            cancelled()?;
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+    }
+}
+
+/// The kept part of a copy of `from` (as it is now) to `to`, and where to go on. One that does not fit is given up.
+fn resume_point(from: &Path, to: &Path, now: &crate::netfs::Entry) -> io::Result<Option<(String, u64)>> {
+    let (src, dst) = (text(from), text(to));
+    let mine: Vec<Part> = {
+        let mut p = parts();
+        p.readable()?;
+        p.list().iter().filter(|x| x.keep && x.to == dst).cloned().collect()
+    };
+    let mut found = None;
+    for x in mine {
+        let fits = found.is_none() && x.from == src && now.mtime != 0 && (x.size, x.mtime) == (now.size, now.mtime) && match crate::netfs::stat(&x.part) {
+            Ok(e) => !e.dir && e.size >= x.safe && same_pieces(from, &x.part, x.safe)?,
+            // Not there for sure, or not to be told now: then neither thrown away nor copied anew.
+            Err(e) if !part_gone(&x.part) => return Err(e),
+            Err(_) => false,
+        };
+        if fits {
+            found = Some((x.part, x.safe));
+        } else {
+            log!("files: {} does not fit {src} any more; starting over", x.part);
+            parts().change(&x.part, |p| p.keep = false);
+            remove_part(&x.part);
+        }
+    }
+    Ok(found)
+}
+
+/// Whether pieces of `part`, up to `end`, are the source's: the first and the last 4 MiB (an image's tables and what was
+/// written last) and 16 smaller ones between. A size and time alone may be those of another image.
+fn same_pieces(from: &Path, part: &str, end: u64) -> io::Result<bool> {
+    let (a, b) = (crate::netfs::open(&text(from))?, crate::netfs::open(part)?);
+    let read = |r: &crate::netfs::Reader, start: u64, len: usize| -> io::Result<Vec<u8>> {
+        let (mut b, mut n) = (vec![0u8; len], 0);
+        while n < len {
+            cancelled()?;
+            match r.read_at(start + n as u64, &mut b[n..])? {
+                0 => return Err(ErrorKind::UnexpectedEof.into()),
+                got => n += got,
+            }
+        }
+        Ok(b)
+    };
+    let big = end.min(CHUNK as u64);
+    let small = end.min(256 << 10);
+    let pieces = [(0, big), (end - big, big)].into_iter().chain((1..=16).map(|i| ((end / 17 * i).min(end - small), small)));
+    for (start, len) in pieces {
+        if read(&a, start, len as usize)? != read(&b, start, len as usize)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Copies one image under a hidden name beside its target and renames it once it is whole, so neither the library
+/// nor a storage's list ever shows a part of one. What was copied is kept when it stops or fails, and the next copy of
+/// the same image to the same place goes on from there.
+fn transfer_now(from: &Path, to: &Path) -> io::Result<()> {
+    let (src, dst) = (text(from), text(to));
+    with(|j| j.current = src.clone());
+    let before = crate::netfs::stat(&src).map_err(at(from))?;
+    with(|j| (j.total_files, j.total_bytes) = (1, before.size));
+    let (part_text, start) = match resume_point(from, to, &before)? {
+        Some(p) => p,
+        None => {
+            let name = to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            // Unlike any other's: two consoles may send one image to one storage.
+            let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
+            (text(&to.with_file_name(crate::netimg::part_name(&name, n))), 0)
+        }
+    };
+    // What it holds after `start` is written anew: its room is free again.
+    if start > 0 && !virt(to) {
+        fs::OpenOptions::new().write(true).open(&part_text).and_then(|f| f.set_len(start)).map_err(at(Path::new(&part_text)))?;
+    }
+    room(to, (before.size - start).saturating_add(if virt(to) { 0 } else { crate::netimg::RESERVE }))?;
+    let part = PathBuf::from(&part_text);
+    {
+        let mut p = parts();
+        p.readable()?;
+        p.now = Some(part_text.clone());
+        if start == 0 {
+            p.list().push(Part { part: part_text.clone(), from: src.clone(), to: dst.clone(), size: before.size, mtime: before.mtime, safe: 0, keep: false });
+        }
+        if let Err(e) = p.save() {
+            p.now = None;
+            if start == 0 {
+                p.list().retain(|x| x.part != part_text);
+            }
+            return Err(Error::new(e.kind(), format!("{PARTS_FILE}: {e}")));
+        }
+    }
+    let keeps = crate::netfs::resumable(&part_text);
+    with(|j| j.keeps = keeps);
+    let r = copy_part(from, &part, start, before.size, keeps).and_then(|()| settle(from, (before.size, before.mtime), &part, to));
+    // Kept, unless going on can't help: another source, a taken name, a drive it filled up.
+    let keep = keeps && r.as_ref().is_err_and(|e| !e.get_ref().is_some_and(|i| i.is::<Changed>()) && !matches!(e.kind(), ErrorKind::AlreadyExists | ErrorKind::StorageFull))
+        && parts().list().iter().any(|x| x.part == part_text && x.safe > 0);
+    if keep {
+        let mut p = parts();
+        p.now = None;
+        p.change(&part_text, |x| x.keep = true);
+        return r;
+    }
+    if r.is_err() {
+        parts().change(&part_text, |x| x.keep = false);
+        cleanup(&part);
+    }
+    // The rename is on the drive before the record goes: a power cut now never leaves a part nothing knows of.
+    // Without that sync the record stays, and a sweep drops it once it sees the part gone.
+    let gone = match &r {
+        Ok(()) => virt(to) || to.parent().is_some_and(|d| File::open(d).and_then(|d| d.sync_all()).is_ok()),
+        Err(_) => part_names(&part_text).iter().all(|p| part_gone(p)),
+    };
+    let mut p = parts();
+    p.now = None;
+    if gone {
+        p.drop_part(&part_text);
+    } else {
+        p.change(&part_text, |x| x.keep = false);
+        if r.is_err() {
+            log!("files: {part_text} could not be removed yet; tried again while Kraken Mount runs");
+        }
+    }
+    drop(p);
+    r.inspect(|()| log!("files: {src} is whole at {dst}"))
+}
+
+/// Writes `part` from `start` to the end of the source, `size`. `keeps`: the point it can go on from is saved on the way
+/// and at the end, whatever that is.
+fn copy_part(src: &Path, part: &Path, start: u64, size: u64, keeps: bool) -> io::Result<()> {
+    let name = text(part);
+    let r = crate::netfs::open(&text(src)).map_err(at(src))?;
+    if r.size() != size {
+        return Err(changed(format!("{} changed while it was copied", src.display())));
+    }
+    let mut w: Box<dyn crate::netfs::WriteSeq> = if start > 0 {
+        log!("files: {} goes on from {start} of {size} bytes", src.display());
+        crate::netfs::append(&name, start).map_err(at(part))?
+    } else if virt(part) {
+        crate::netfs::create(&name, size).map_err(at(part))?
+    } else {
+        // 0777 as unpack: an eboot.bin without the exec bit fails to spawn (errno 13).
+        let f = std::os::unix::fs::OpenOptionsExt::mode(fs::OpenOptions::new().write(true).create_new(true), 0o777)
+            .open(part).map_err(at(part))?;
+        Box::new(Synced(f))
+    };
+    with(|j| {
+        (j.done_bytes, j.began) = (start, start);
+        j.rate.add(Instant::now(), start);
+    });
+    let (mut off, mut safe) = (start, start);
+    // After a sync that failed nothing written since the last point is trusted: the copy ends there.
+    let mut save = |w: &mut Box<dyn crate::netfs::WriteSeq>, off: u64| -> io::Result<()> {
+        if keeps && off > safe {
+            w.sync().map_err(at(part))?;
+            safe = off;
+            // `keep` from the first point on: also a crash or a power cut leaves a copy that can go on.
+            parts().change(&name, |x| (x.safe, x.keep) = (off, true));
+        }
+        Ok(())
+    };
+    let (mut saved, mut when, mut broken) = (start, Instant::now(), false);
+    let copied = std::thread::scope(|sc| -> io::Result<()> {
+        // The next pieces are read while one is written: neither the line nor the drive waits for the other.
+        let (tx, pieces) = std::sync::mpsc::sync_channel::<io::Result<Vec<u8>>>(AHEAD - 1);
+        let (back, empty) = std::sync::mpsc::channel::<Vec<u8>>();
+        std::thread::Builder::new().name("files-read".into()).spawn_scoped(sc, move || {
+            let mut from = start;
+            while from < size {
+                let mut buf = empty.try_recv().unwrap_or_default();
+                buf.resize(usize::try_from(size - from).map_or(CHUNK, |n| n.min(CHUNK)), 0);
+                let r = r.read_at(from, &mut buf).map_err(at(src)).and_then(|n| match n {
+                    0 => Err(changed(format!("{} changed while it was copied: ends at {from} of {size}", src.display()))),
+                    n => {
+                        buf.truncate(n);
+                        from += n as u64;
+                        Ok(buf)
+                    }
+                });
+                // Nobody takes it any more: the copy was stopped, or its other side failed.
+                let failed = r.is_err();
+                if tx.send(r).is_err() || failed {
+                    return;
+                }
+            }
+        })?;
+        while off < size {
+            cancelled()?;
+            let buf = pieces.recv().map_err(|_| Error::other("the reading thread ended"))??;
+            cancelled()?;
+            w.write(&buf).map_err(at(part))?;
+            off += buf.len() as u64;
+            progress(buf.len());
+            let _ = back.send(buf);
+            let (much, long) = CHECKPOINT_NET;
+            if off - saved >= CHECKPOINT || (virt(part) && off - saved >= much && when.elapsed() >= long) {
+                broken = true;
+                save(&mut w, off)?;
+                (saved, when, broken) = (off, Instant::now(), false);
+            }
+        }
+        Ok(())
+    });
+    if copied.is_err() {
+        // Rest mode does not wait long: the last point is good enough then, and after a failed sync.
+        if !broken && !crate::shutdown::sleeping() {
+            let _ = save(&mut w, off);
+        }
+        return copied;
+    }
+    save(&mut w, off)?;
+    w.finish().map_err(at(part))?;
+    with(|j| j.done_files = 1);
+    Ok(())
+}
+
+/// How a job ended.
+#[derive(Debug, PartialEq)]
+pub enum End {
+    Done,
+    /// `rest`: by rest mode, not by the user.
+    Stopped { rest: bool },
+    /// `lost`: the connection went and the copy can go on; `moved`: more of it is safe than when it began.
+    Failed { why: String, lost: bool, moved: bool },
+}
+
+/// Starts the copy of one image from a network storage to a local drive or back; `to` is the new file. Never over
+/// what is there. `done` gets how it ended.
+pub fn transfer(from: &str, to: &str, protected: &[PathBuf], done: impl FnOnce(End) + Send + 'static) -> Result<(), Fail> {
+    let down = match (from.starts_with("net://"), to.starts_with("net://")) {
+        (true, false) if !crate::netfs::is_virtual(to) => true,
+        (false, true) if !crate::netfs::is_virtual(from) => false,
+        _ => return Err((400, "expected one side on a network storage and the other on the console".into())),
+    };
+    launch("copy", Some(if down { "download" } else { "upload" }), from, to, || {
+        // SMB: a `:` would make a stream of another file, the others are refused with a bare code.
+        let smb = to.strip_prefix("net://").and_then(|r| r.split('/').next()).and_then(crate::netfs::store::get).is_some_and(|s| s.protocol == "smb");
+        let name = to.rsplit('/').next().unwrap_or("");
+        if smb && (name.contains([':', '*', '?', '"', '<', '>', '|']) || name.ends_with(['.', ' '])) {
+            return Err(refuse(format!("{name}: an SMB storage can't hold a name with : * ? \" < > | or a dot or space at its end; rename the file first")));
+        }
+        // The checks of a plain copy, then the ones an image needs.
+        let Plan::Copy(src, dst, None) = plan_net("copy", from, to, false, protected)? else {
+            return Err((500, "bad plan".into()));
+        };
+        let e = crate::netfs::stat(from).map_err(|e| net_fail(&e, from))?;
+        if e.dir {
+            return Err(refuse(format!("{from} is a folder")));
+        }
+        let up = dst.parent().map(text).unwrap_or_default();
+        if down && e.size >= crate::netimg::FAT32_MAX && crate::storage::fat32(&up) {
+            return Err(refuse(format!("{up} is on a FAT32 drive, which can't hold a file of 4 GB or more")));
+        }
+        // What a paused copy holds already is not needed again.
+        let held = paused().iter().filter(|p| p.to == to && p.from == from && p.size == e.size).filter_map(|p| crate::netfs::stat(&p.part).ok()).map(|s| s.size.min(e.size)).max().unwrap_or(0);
+        let need = (e.size - held).saturating_add(if down { crate::netimg::RESERVE } else { 0 });
+        if let Some(free) = crate::netfs::free_space(&up).filter(|&f| f < need) {
+            return Err(refuse(format!("not enough free space in {up}: {free} bytes free, {need} needed")));
+        }
+        Ok(Plan::Transfer(src, dst))
+    }, done)
 }
 
 /// Removes what a failed or stopped job made at `p`, a stop notwithstanding; a failure is logged.
@@ -1242,6 +1829,11 @@ pub fn start(op: &str, from: &str, to: &str, replace: bool, protected: &[PathBuf
         "delete" => "delete",
         _ => return Err((400, "op: expected copy, move, unpack or delete".into())),
     };
+    launch(op, None, from, to, || plan(op, from, to, replace, protected), move |_| done())
+}
+
+/// Reserves the one job, plans it and runs it on a thread; `done` gets how it ended (see [`transfer`]).
+fn launch(op: &'static str, transfer: Option<&'static str>, from: &str, to: &str, plan: impl FnOnce() -> Result<Plan, Fail>, done: impl FnOnce(End) + Send + 'static) -> Result<(), Fail> {
     // Resolved before the job lock (it may touch a slow drive); checked under it, see web.rs eject.
     let paths: Vec<PathBuf> = eject_paths(from).into_iter().chain(eject_paths(to)).collect();
     let id = NEXT.fetch_add(1, Ordering::SeqCst);
@@ -1256,11 +1848,11 @@ pub fn start(op: &str, from: &str, to: &str, replace: bool, protected: &[PathBuf
         }
         eject_guard(&paths)?;
         slot.replace(Job { id, op, from: from.into(), to: to.into(), state: "running", done_bytes: 0, total_bytes: 0,
-            done_files: 0, total_files: 0, current: String::new(), error: None })
+            done_files: 0, total_files: 0, current: String::new(), error: None, transfer, rate: Default::default(), stopped: false, rest: false, began: 0, kept: false, keeps: false })
     };
     // Cleared here, not after the plan: a Stop during a long plan still stops the job.
     CANCEL.store(false, Ordering::SeqCst);
-    let plan = plan(op, from, to, replace, protected).inspect_err(|(code, m)| {
+    let plan = plan().inspect_err(|(code, m)| {
         log!("files: {op} {from} -> {to} refused ({code}): {m}");
         *job() = prev;
     })?;
@@ -1273,23 +1865,40 @@ pub fn start(op: &str, from: &str, to: &str, replace: bool, protected: &[PathBuf
     let (from, to) = (from.to_string(), to.to_string());
     let spawned = std::thread::Builder::new().name("files".into()).spawn(move || {
         let r = run(&plan);
+        let stopped = job().as_ref().is_some_and(|j| j.stopped);
         let (state, error) = match &r {
             Ok(()) => ("done", None),
-            Err(e) if e.kind() == ErrorKind::Interrupted => ("cancelled", None),
+            // Also when the connection gave up before the Stop was seen.
+            Err(e) if e.kind() == ErrorKind::Interrupted || stopped => ("cancelled", None),
             Err(e) => ("error", Some(e.to_string())),
         };
         match &error {
             Some(e) => log!("files: {op} {from} -> {to} failed: {e}"),
             None => log!("files: {op} {from}: {state}"),
         }
+        let part = paused().into_iter().find(|p| transfer.is_some() && p.to == to && p.from == from);
+        let kept = part.is_some();
+        let end = match (&r, &error) {
+            (Ok(()), _) => End::Done,
+            (Err(_), None) => End::Stopped { rest: job().as_ref().is_some_and(|j| j.rest) },
+            (Err(e), Some(why)) => End::Failed {
+                why: why.clone(),
+                lost: crate::netfs::away(e) && crate::netfs::resumable(&to),
+                moved: part.is_some_and(|p| job().as_ref().is_some_and(|j| p.safe > j.began)),
+            },
+        };
         with(|j| {
             j.state = state;
             j.error = error;
+            j.kept = kept;
             if state == "done" {
                 j.done_bytes = j.total_bytes;
+            } else if j.transfer.is_some() {
+                // Not the hidden part, which the cleanup counted.
+                (j.current, j.done_files) = (j.from.clone(), 0);
             }
         });
-        done();
+        done(end);
     });
     if let Err(e) = spawned {
         log!("files: {op}: can't start the job thread: {e}");

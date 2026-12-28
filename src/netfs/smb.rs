@@ -55,6 +55,10 @@ impl Fs for Smb {
         let (share, path) = inside(rel)?;
         Ok(Box::new(SmbWrite { f: self.0.create_file(share, path)?, pos: 0 }))
     }
+    fn append(&self, rel: &str, at: u64) -> io::Result<Box<dyn WriteSeq>> {
+        let (share, path) = inside(rel)?;
+        Ok(Box::new(SmbWrite { f: self.0.open_write(share, path)?, pos: at }))
+    }
     fn mkdir(&self, rel: &str) -> io::Result<()> {
         let (share, path) = inside(rel)?;
         self.0.mkdir(share, path)
@@ -107,6 +111,9 @@ impl WriteSeq for SmbWrite {
         self.f.write_at(self.pos, buf)?;
         self.pos += buf.len() as u64;
         Ok(())
+    }
+    fn sync(&mut self) -> io::Result<()> {
+        self.f.flush()
     }
     fn finish(self: Box<Self>) -> io::Result<()> {
         self.f.flush()

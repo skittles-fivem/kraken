@@ -74,16 +74,100 @@ pub(crate) fn open(image: &Path, fs: Fs) -> ps5upload_fpkg::Result<(Box<dyn Sour
 }
 
 fn read(image: &Path, fs: Fs) -> io::Result<Probe> {
-    let bad = |m: String| Error::new(ErrorKind::InvalidData, m);
     // The readers start their messages with the path; the scan's log line has it already.
     let label = format!("{}: ", image.display());
-    let (mut tree, inner) = open(image, fs).map_err(|e| match e {
+    let (tree, inner) = open(image, fs).map_err(|e| match e {
         ps5upload_fpkg::Error::Io(io) => io,
         other => {
             let m = other.to_string();
             bad(m.strip_prefix(&label).map(str::to_string).unwrap_or(m))
         }
     })?;
+    look(tree, inner)
+}
+
+fn bad(m: String) -> Error {
+    Error::new(ErrorKind::InvalidData, m)
+}
+
+/// A network image as the exFAT reader's file. `until` and `left` bound what looking for a title may cost: an
+/// image on a slow server, or one with a huge or broken tree, fails instead of holding up the netfs thread.
+struct Remote {
+    file: crate::netfs::Reader,
+    pos: u64,
+    until: std::time::Instant,
+    left: u64,
+}
+
+impl io::Read for Remote {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if std::time::Instant::now() >= self.until || self.left == 0 {
+            // Other: neither a dead connection (netfs::dead) nor a bad image.
+            return Err(Error::other("reading the title took too long"));
+        }
+        // Small pieces, so that the time is looked at between them.
+        let want = buf.len().min(usize::try_from(self.left).unwrap_or(usize::MAX)).min(1 << 20);
+        let n = self.file.read_at(self.pos, &mut buf[..want])?;
+        if n == 0 && want > 0 && self.pos < self.file.size() {
+            // Not an end of file, which would pass for a dead connection.
+            return Err(bad(format!("the server sent nothing at {} of {}", self.pos, self.file.size())));
+        }
+        self.pos += n as u64;
+        self.left -= n as u64;
+        Ok(n)
+    }
+}
+
+impl io::Seek for Remote {
+    fn seek(&mut self, to: io::SeekFrom) -> io::Result<u64> {
+        let at = match to {
+            io::SeekFrom::Start(n) => Some(n),
+            io::SeekFrom::Current(d) => self.pos.checked_add_signed(d),
+            io::SeekFrom::End(d) => self.file.size().checked_add_signed(d),
+        };
+        self.pos = at.ok_or_else(|| Error::from(ErrorKind::InvalidInput))?;
+        Ok(self.pos)
+    }
+}
+
+/// The most bytes read from a network image for its title: its FAT (which the reader holds whole) and its folders.
+const REMOTE_MAX: u64 = 96 << 20;
+const REMOTE_FAT_MAX: u64 = 64 << 20;
+/// The most work finding the game folder may be: files times top folders ([`game_of`] looks through all for each).
+const REMOTE_WORK_MAX: usize = 20_000_000;
+
+/// The game in the `.exfat` at `path` on a network storage, read through netfs in at most `time`; nothing is
+/// attached or mounted.
+/// ponytail: an image built to hold thousands of very long nested paths takes hundreds of MB in the reader, as a local
+/// one does; the reader has no limit to set for it.
+pub fn remote(path: &str, time: std::time::Duration) -> io::Result<Probe> {
+    let file = crate::netfs::open(path)?;
+    let len = file.size();
+    let r = Remote { file, pos: 0, until: std::time::Instant::now() + time, left: REMOTE_MAX };
+    let io_or_bad = |e| match e {
+        ps5upload_fpkg::Error::Io(io) => io,
+        other => bad(other.to_string()),
+    };
+    let volume = ps5upload_fpkg::exfat::ExFat::from_file(ps5upload_fpkg::PkgFile::from_reader(Box::new(r), len), "the image").map_err(io_or_bad)?;
+    if u64::from(volume.geometry().cluster_count) * 4 > REMOTE_FAT_MAX {
+        return Err(bad("the image's FAT is too big to read over the network".into()));
+    }
+    let tree = ExFatSource::from_volume(volume, String::new()).map_err(io_or_bad)?;
+    // Sorted by path, so a folder's files are together.
+    let (mut tops, mut last) = (0usize, "");
+    for d in tree.files().iter().filter_map(|f| f.path.split_once('/')).map(|(d, _)| d) {
+        if d != last {
+            (tops, last) = (tops + 1, d);
+        }
+    }
+    if tree.files().len().saturating_mul(tops) > REMOTE_WORK_MAX {
+        return Err(bad("too many files and folders to look for a game over the network".into()));
+    }
+    look(Box::new(tree), None)
+}
+
+/// The game in an opened image.
+fn look(mut tree: Box<dyn SourceTree>, inner: Option<String>) -> io::Result<Probe> {
     let files: Vec<String> = tree.files().iter().map(|f| f.path.clone()).collect();
     let game = game_of(&files).ok_or_else(|| bad("no game folder (eboot.bin + sce_sys/param.json or param.sfo) in the image".into()))?;
     let prefix = if game.is_empty() { String::new() } else { format!("{game}/") };

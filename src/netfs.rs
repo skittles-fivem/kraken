@@ -30,6 +30,10 @@ pub trait Fs: Send + Sync {
     fn open(&self, rel: &str) -> io::Result<Box<dyn ReadAt>>;
     /// A new file of `size` bytes (NTFS allocates it now); fails when the name exists.
     fn create(&self, rel: &str, size: u64) -> io::Result<Box<dyn WriteSeq>>;
+    /// Goes on writing the file at `rel` from `at`, which it is at least as long as ([`resumable`] storages).
+    fn append(&self, _rel: &str, _at: u64) -> io::Result<Box<dyn WriteSeq>> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
     fn mkdir(&self, rel: &str) -> io::Result<()>;
     /// Same storage, never replaces.
     fn rename(&self, from: &str, to: &str) -> io::Result<()>;
@@ -63,6 +67,10 @@ pub trait ReadAt: Send + Sync {
 /// A file written front to back; dropped without `finish` = abandoned (the caller removes it).
 pub trait WriteSeq: Send {
     fn write(&mut self, buf: &[u8]) -> io::Result<()>;
+    /// What was written so far is on the disk (the writers of [`resumable`] files).
+    fn sync(&mut self) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
     fn finish(self: Box<Self>) -> io::Result<()>;
 }
 
@@ -90,6 +98,9 @@ struct Guarded(Box<dyn WriteSeq>, Owner);
 impl WriteSeq for Guarded {
     fn write(&mut self, buf: &[u8]) -> io::Result<()> {
         self.0.write(buf).inspect_err(|e| dropped(&self.1, e))
+    }
+    fn sync(&mut self) -> io::Result<()> {
+        self.0.sync().inspect_err(|e| dropped(&self.1, e))
     }
     fn finish(self: Box<Self>) -> io::Result<()> {
         let Guarded(w, who) = *self;
@@ -140,9 +151,15 @@ fn resolve(p: &str) -> io::Result<(Arc<dyn Fs>, String)> {
 }
 
 /// A connection-class error: the session is dead, the next call reconnects.
-fn dead(e: &io::Error) -> bool {
+pub(crate) fn dead(e: &io::Error) -> bool {
     use io::ErrorKind::*;
     matches!(e.kind(), ConnectionReset | ConnectionAborted | BrokenPipe | UnexpectedEof | TimedOut | NotConnected | WouldBlock)
+}
+
+/// No connection for now: [`dead`], or none could be made (a server that restarts refuses it, a router without a way there).
+pub(crate) fn away(e: &io::Error) -> bool {
+    use io::ErrorKind::*;
+    dead(e) || matches!(e.kind(), ConnectionRefused | HostUnreachable | NetworkUnreachable | NetworkDown | AddrNotAvailable)
 }
 
 fn dropped(who: &Owner, e: &io::Error) {
@@ -193,11 +210,11 @@ pub fn list_raw(p: &str) -> io::Result<Vec<Entry>> {
     Ok(out)
 }
 
-/// [`Fs::is_root`] of a virtual path; a storage that can't be reached counts as a root (fails closed).
-pub fn is_root(p: &str) -> bool {
+/// [`Fs::is_root`] of a virtual path; an error is one of reaching the storage, and nobody may go on then.
+pub fn is_root(p: &str) -> io::Result<bool> {
     match split_virtual(p) {
-        Ok((_, _, rel)) if !rel.is_empty() => on(p, |fs, rel| Ok(fs.is_root(rel))).unwrap_or(true),
-        _ => true,
+        Ok((_, _, rel)) if !rel.is_empty() => on(p, |fs, rel| Ok(fs.is_root(rel))),
+        _ => Ok(true),
     }
 }
 
@@ -220,14 +237,18 @@ impl ReadAt for LocalRead {
     }
 }
 
-struct LocalWrite(std::fs::File);
+/// `.1`: synced at the end.
+struct LocalWrite(std::fs::File, bool);
 
 impl WriteSeq for LocalWrite {
     fn write(&mut self, buf: &[u8]) -> io::Result<()> {
         io::Write::write_all(&mut self.0, buf)
     }
+    fn sync(&mut self) -> io::Result<()> {
+        self.0.sync_all()
+    }
     fn finish(self: Box<Self>) -> io::Result<()> {
-        Ok(())
+        if self.1 { self.0.sync_all() } else { Ok(()) }
     }
 }
 
@@ -249,7 +270,32 @@ pub fn create(p: &str, size: u64) -> io::Result<Box<dyn WriteSeq>> {
         return Ok(if who.is_some() { Box::new(Guarded(w, who)) } else { w });
     }
     let f = std::fs::OpenOptions::new().write(true).create_new(true).open(p)?;
-    Ok(Box::new(LocalWrite(f)))
+    Ok(Box::new(LocalWrite(f, false)))
+}
+
+/// Whether a file at `p` can be written on after its writer went ([`append`]).
+/// ponytail: SMB and the console's own drives; NFS and FTP uploads start over, their clients can't open for that.
+pub fn resumable(p: &str) -> bool {
+    match split_virtual(p) {
+        Ok((true, id, _)) => store::get(id).is_some_and(|s| s.protocol == "smb"),
+        Ok(_) => false,
+        Err(_) => !is_virtual(p),
+    }
+}
+
+/// Goes on writing the file at `p` from `at`; a local one is cut there first.
+pub fn append(p: &str, at: u64) -> io::Result<Box<dyn WriteSeq>> {
+    if is_virtual(p) {
+        let (w, who) = on_owned(p, |fs, rel| fs.append(rel, at))?;
+        return Ok(if who.is_some() { Box::new(Guarded(w, who)) } else { w });
+    }
+    if !std::fs::symlink_metadata(p)?.is_file() {
+        return Err(invalid(p));
+    }
+    let mut f = std::fs::OpenOptions::new().write(true).open(p)?;
+    f.set_len(at)?;
+    io::Seek::seek(&mut f, io::SeekFrom::Start(at))?;
+    Ok(Box::new(LocalWrite(f, true)))
 }
 
 pub fn mkdir(p: &str) -> io::Result<()> {

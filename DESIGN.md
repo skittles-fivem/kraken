@@ -160,6 +160,7 @@ ps4mount's own output. `src/ps4fake.rs` calls it (PS4 fake install, below); `sfo
 | `/data/krakenmount/scan_memo.json` | disk copy of the scan's read memos (`src/memo.rs`, Fast start): `{v, ver, lang, e: {"<kind>\|<path>": [size, mtime secs, mtime nanos, value]}}`; written through `.tmp` + rename at the end of a scan that added an entry; ignored when missing, corrupt, of another format `v`, payload version or title language |
 | `/data/krakenmount/last_pass.json` | the last full pass's library (Fast start): `{key: {v, ver, lang, paths, depth, backports}, games, duplicates, packages, ready: [TID]}`; written through `.tmp` + rename after a full pass when it changed; ignored when missing, corrupt or written for another `key` |
 | `/data/krakenmount/network.json` | saved network storages (0600; passwords and the FLINK pairing secrets in it, never returned by the API), see Network storages and NTFS |
+| `/data/krakenmount/transfers.json` | JSON array of the part files network image copies are writing, can go on with or left behind (written through `.tmp` + rename, fsynced); see Network images |
 | `/data/krakenmount/connect/node.key` | this console's FLINK identity for Dump Forge pairing (32 random bytes, 0600, made on first use) |
 | `/data/krakenmount/installing/<TID>` | empty marker of a base install handed to the console installer and not reported done yet (Installed games) |
 
@@ -466,7 +467,7 @@ written through `.tmp` + rename, and a missing, corrupt or foreign one only mean
 - `scan_memo.json` (`src/memo.rs`): the in-memory read memos also go to disk, one entry per (kind, path), served only for the same
   size and mtime: `probe` (an image's game folder, param bytes as hex, inner image name, zstd/lz4: `image::probe`), `param` (`pkg_param`),
   `class` (`pkg_class`, null = no class), `ampr` (`own_ampr`), `retail` (`scan::pkg_retail`, a patch package's retail flag), `ps4fake` (`ps4fake::eligible`,
-  eligible only: `[<first 0x1000 bytes as hex>, app_ver, title]`; an ineligible verdict may be a read hiccup and is read again).
+  eligible only: `[<first 0x1000 bytes as hex>, app_ver, title]`; an ineligible verdict may be a read hiccup and is read again), `netimg` (a network image's `[title id, name, version]`).
   Only good reads are stored (a bad package or image, or an OS error, is read again once per start). The stored names are in the console's title
   language: another language drops the file. Past 4096 entries a save drops those not used this run. A non-UTF-8 path is not stored.
   An image's stored probe is still checked by `image::ensure` (the mounted folder must be a game folder).
@@ -958,7 +959,8 @@ A target that exists is refused (`already exists; nothing is replaced`) unless t
 - Delete removes bottom-up without following links or entering another volume (the path itself checked again for
   a mount at the start); a stop leaves what is left. Errors name the path (log and job).
 - The job: `{id, op, from, to, state: running|done|error|cancelled, done_bytes, total_bytes, done_files,
-  total_files, current, error}`; the last one stays until the next starts. `/api/quit` is 409 while one runs.
+  total_files, current, error, transfer, speed, eta}`: `transfer` download|upload for a network image copy (see Network images), else null; `speed` bytes
+  per second over the last 10 s (0 = unknown, stalled or not running), `eta` seconds left or null (`netimg::Rate`, `eta`); the last one stays until the next starts. `/api/quit` is 409 while one runs.
 
 ## Network storages and NTFS (`src/netfs.rs`, `src/netfs/`)
 
@@ -976,14 +978,15 @@ package scan use; a local absolute path goes to std::fs through the same calls.
   smb|ftp|nfs|flink, host, port (0 = 445/21/2049/9883), user, pass, packages, flink}`. The password and the FLINK record
   are never returned by an API or logged. An edit keeps the saved password only when protocol, host and port are unchanged;
   an edit or a Forget takes `install::hold_drive("net://<id>/")` first and is refused (409) while a Files job uses it.
-  `packages` is an optional folder on the storage whose packages join the Install lists.
+  `packages` is an optional folder on the storage whose packages join the Install lists and whose `.exfat` images join
+  the Library's Network section.
 - Auto-connect: `store::start()` (main.rs, after the web server is up) runs thread `netfs` on a 5 s tick; it never blocks
   start-up. Each tick: `ntfs::rescan()`, then every storage is checked (online and offline alike every 30 s, at once at
   start, on Refresh and, for that storage only, on its save or pairing) by listing its root over a cached session. A refused login (PermissionDenied) is not
   retried until the storage is edited or Refresh is pressed, so a NAS never locks the account (web calls fail at once with it too). A re-pair of a saved storage is refused while a job or install uses it, as an edit is. Status (memory only):
   online, error, checked, free, pkgs. The packages folder is scanned right after a storage first comes online, then every
-  15 min and on Refresh (depth <= 4, <= 5000 entries, `*.pkg` through `scan::package_at`; the limit holds inside a folder too); a scan that finishes after the
-  storage was forgotten or edited is dropped. It pauses while `shutdown::stopping()`. ponytail: storages are checked one
+  15 min and on Refresh (depth <= 4, near folders first, <= 2000 folders and <= 5000 packages and images, `*.pkg` through `scan::package_at`; other files don't count, so an unpacked game hides nothing beside it; what was cut is told, see `cut`); a scan that finishes after the
+  storage was forgotten or edited is dropped. The same walk lists the folder's `.exfat` images (see Network images). It pauses while `shutdown::stopping()`. ponytail: storages are checked one
   after another, a dead one delays the rest by its timeout.
 - Sessions: one cached per storage. A connection-class error (reset, aborted, broken pipe, EOF, timeout, would block, not connected)
   drops that session (by identity, so a late error of an old one keeps a newer); the next call reconnects. A storage
@@ -1049,6 +1052,61 @@ package scan use; a local absolute path goes to std::fs through the same calls.
   same-size swap within the same second during an install goes unnoticed.
 - `install::hold_drive` holds one drive at a time (USB eject, NTFS eject, Forget, edit): a second hold is refused (409).
 
+### Network images (`src/netimg.rs`, `store.rs`, `files::transfer`)
+
+The Library's Network section: `.exfat` images on the saved storages, copied to the console, and the library's own
+`.exfat` images, copied back to a storage. An image is only listed and copied: one on a storage is never attached,
+mounted, registered or changed.
+
+- Scan (`store::scan_folder`): in the package scan's walk, so the same folder, times and limits. An image is a non-empty
+  file `*.exfat` (any case); dot files are skipped, which also hides an unfinished copy. The list is in memory only and
+  goes while its storage is offline; a packages folder that can't be read is the storage's `error`, one with more in it than the
+  scan looks through has `cut` (uploads to it work all the same).
+- Title: read inside the image by `image::remote` (the probe's exFAT reader over `netfs::open`, no attach): at most 10 s
+  (checked before each read) and 96 MiB per image. `store::read_titles` runs on the `netfs` thread after the storage's
+  check, starts no further image after 20 s (the rest wait for its next turn), and not while a file job uses the storage.
+  A title found goes to `scan_memo.json` (kind `netimg`); an image without a readable one is not read again in this run
+  until it changes or Refresh is pressed, but a lost connection is retried. Until then, or without one, the id is the first `PPSA`/`CUSA` id
+  standing alone in the file name (`netimg::title_id`), with no name or version.
+- Destination of a download: `<drive>/homebrew` when it is a scan root that is not excluded, else the first such root on
+  the drive (`netimg::folder_on`), made when missing; a drive without one is refused, as the library would not show the
+  copy. An upload goes directly into the storage's `packages` folder, which must exist.
+- `files::transfer` is a Files job (one at a time with the Files tab's, same Stop, rest-mode and eject rules) with the checks of a
+  plain copy: never over an existing name. Refused (409) also when a FAT32 drive would get a file of 4 GiB or more, or when free
+  space is short: the size plus 1 GiB (`netimg::RESERVE`) on a local drive, the size on a storage (not checked when
+  it can't tell: FTP). Room is checked again as the job starts.
+- The copy streams 4 MiB pieces, read on a thread of their own up to two ahead of the writer (12 MiB in all), into `.<name>.<hex>.kraken-part` beside the target, a dot file without an
+  image extension, so no scan takes it for a game. Once it is written (fsynced on a local drive), the part must have the source's size and
+  the source its old size and mtime; then it is renamed to the name, never over one that appeared (`rename_new`, with its limit on
+  a drive without link(2) or a server whose rename replaces: an entry made between the look and the rename).
+  ponytail: size and mtime only, no checksum of the content.
+- Going on (`files::copy_part`, `resume_point`): a Stop, a lost connection, rest mode, a crash or a power cut keeps the part.
+  Its record in `/data/krakenmount/transfers.json` (`[{part, from, to, size, mtime, safe, keep}]`; written before the first
+  byte: no record, no copy) holds `safe`, the bytes that are on the drive for sure: the part is synced and `safe` saved every
+  256 MiB (`CHECKPOINT`) and as the copy ends (not for rest mode, which does not wait); on a storage also after 64 MiB once 10 s
+  passed (`CHECKPOINT_NET`), as nothing more can be saved there once the line is gone. The next copy of the same image to
+  the same place writes on from `safe`, what the part has after it is cut (local) or written over, when the source has its old size and mtime and the pieces
+  compared (4 MiB at the start and before `safe`, 16 of 256 KiB between) are the source's; a source without a time (some FTP servers) is never continued; else the part is removed and the copy starts over. ponytail: SMB and local parts only
+  (`netfs::resumable`); an upload to NFS, FTP or a Dump Forge starts over.
+- A lost connection (`netfs::away`: a dead one, or none to be had) of a download or an SMB upload (`netfs::resumable`) is tried again by itself: the copy is put back at the front of the queue and goes on once the storage
+  answers, 15 s apart, up to 20 starts in a row that got no further; the others that need that storage wait as long, so the order stays. A Stop, a crash or another failure leaves it paused:
+  `paused` in `GET /api/network/images`, continued by the same `POST /api/network/copy`, given up by `/api/network/discard`.
+- The part is removed at once when going on can't help: the source changed, the name was taken, the drive is full. A record
+  that is not kept leaves the list once the part is renamed or gone for sure; `files::sweep` (the `netfs` thread, every 30 s) removes the
+  parts that could not be removed, when their storage is online or their drive mounted. It removes only names
+  of the form above; a forgotten storage's parts are dropped from the record and stay there.
+- SMB client: `vendor/ps5-dump-forge-smb`, the pinned commit's crate plus `open_write` (see its `Cargo.toml`). A read or write of 4 MiB goes as
+  up to 4 requests of 1 MiB at once, never more than the server's credits; their replies may come in any order, all are read also after an error, and only what was moved
+  without a gap counts. After an I/O error the connection answers every later call at once with NotConnected, so one dead line costs one 30 s wait.
+- Queue (`netimg::Queue`, `netqueue.rs`; what is copied where tells `State` through `netqueue::Site`): a copy asked for while any file job runs, or while others wait, is queued
+  (202) and starts by itself, in order, about a second after the job before it. Its checks are all made again then; one that
+  is refused, or that fails while others wait, stays listed with the reason until it is removed or asked for again. One
+  whose storage is offline or not scanned again yet lets those of other storages go first; one that could not start keeps its place. Stop ends only the running copy. One that rest mode stopped (`files::cancel_for_rest`)
+  goes back to the front and goes on after the wake. ponytail: in memory only (50 entries), a restart forgets it.
+- An upload to an SMB storage is refused (409) for a name with `: * ? " < > |` or a dot or space at its end.
+- A lost connection at the very end (the last check and the rename), also one that is refused while the server restarts, is waited out for 90 s (`files::settle`).
+- A finished download wakes the scan, which adds the game to the Library; a finished upload rescans that storage.
+
 ## Shutdown (`src/shutdown.rs`, port of SMP `sm_shellcore_flags.c` + the `main.c` teardown)
 - Trigger: a thread started before the scan loop opens the event flag `SceSystemStateMgrInfo`
   (`sceKernelOpenEventFlag`) and polls it every 100 ms (`sceKernelPollEventFlag`, all bits, OR); state = pattern
@@ -1058,7 +1116,7 @@ package scan use; a local absolute path goes to std::fs through the same calls.
   entering `SUSPEND_ON_GOING` (300) or `MAIN_ON_STANDBY` (500) while awake, in order: sets the sleeping flag
   (`shutdown::sleeping()`; `stopping()` is true too, so register and image mounts refuse and the scan loop starts
   no pass), `launch::log_rest_mode(true)`, `launch::prepare_sleep(5 s)` (SMP `GAME_SLEEP_EXIT_TIMEOUT_US`; titles
-  left are logged), `files::cancel()` and up to 5 s for the job to end, then `release_all`'s work filtered: only the titles `storage::usb_backed`
+  left are logged), `files::cancel_for_rest()` and up to 5 s for the job to end, then `release_all`'s work filtered: only the titles `storage::usb_backed`
   (same `ours`/running filters, `lock_stacks` taken once, never MNT_FORCE), the PS4 fake installs whose hold link
   points to an ejectable drive (`storage::on_ejectable`; ps4mount's "Stop (before rest mode)", #162; a running one is
   USB-backed too (`storage::usb_backed` follows the hold link), so prepare_sleep kills it first; one still in `running`
@@ -1255,20 +1313,37 @@ pub fn parse_installed(json: &[u8]) -> std::io::Result<Option<(String, String)>>
 // netfs.rs (see Network storages and NTFS); paths net://<id>/<rel>, ntfs://<vol>/<rel>, or local absolute
 pub struct Entry { pub name: String, pub dir: bool, pub size: u64, pub mtime: i64 }
 pub trait Fs: Send + Sync { list, stat, open, create(rel, size), mkdir, rename, remove, rmdir, free_space, is_root }
-pub fn is_virtual(p: &str) -> bool; pub fn storage_of(p: &str) -> Option<&str>; pub fn is_root(p: &str) -> bool;
+pub fn is_virtual(p: &str) -> bool; pub fn storage_of(p: &str) -> Option<&str>; pub fn is_root(p: &str) -> io::Result<bool>;
 pub fn list(p: &str) -> io::Result<Vec<Entry>>;                    // plain names only; list_raw for job walkers
 pub fn stat / open (-> Reader: read_at, size; PRead) / create (-> Box<dyn WriteSeq>: write, finish) / mkdir / rename / remove / rmdir / free_space
 // netfs/store.rs
 pub fn start(); pub fn refresh(); pub fn status_json() -> Value; pub fn drives() -> Vec<Value>; pub fn packages() -> Vec<scan::Package>;
 pub fn upsert(req: &Value) -> Result<String, (u16, String)>; pub fn forget(id: &str) -> Result<(), (u16, String)>;
 pub fn add_paired(name, host, port, record: Value) -> Result<String, (u16, String)>; pub fn can_pair(host, port) -> bool;
+pub struct Image { pub path: String /* net://<id>/<rel> */, pub name: String, pub size: u64, pub mtime: i64, pub storage: String /* id */,
+  pub title: Option<(String, String, String)> /* id, name, version */, pub probed: bool }
+pub fn images() -> Vec<Image>; pub fn image_storages() -> Vec<Value>; pub fn online(id: &str) -> bool; pub fn rescan(id: &str);
 pub fn session(id: &str) -> io::Result<Arc<dyn Fs>>; pub fn drop_session(id: &str); pub fn drop_dead(id, fs: &Arc<dyn Fs>);
 // netfs/flink.rs
 pub fn connect(s: &Storage) -> io::Result<Arc<dyn Fs>>; pub fn pair(host, port) -> Result<(), (u16, String)>; pub fn cancel_pair(); pub fn pairing_json() -> Value;
 // netfs/ntfs.rs
 pub fn rescan(); pub fn volumes() -> Vec<Volume>; pub fn get(id) -> io::Result<Arc<dyn Fs>>; pub fn set_writable(id, on) -> Result<(), String>;
 pub fn eject(id) -> Result<(), String>; pub fn release_all();
-// files.rs, scan.rs additions
+// netimg.rs (std only, host tests; see Network images)
+pub const RESERVE: u64; pub const FAT32_MAX: u64;
+pub fn is_image(name: &str) -> bool; pub fn part_name(name: &str, n: u64) -> String; pub fn is_part(path: &str) -> bool;
+pub fn title_id(name: &str) -> Option<String>; pub fn folder_on(mount: &str, roots: &[String]) -> Option<String>;
+pub struct Rate; // add(now, done), speed(now, done) -> bytes/s
+pub fn eta(done: u64, total: u64, speed: u64) -> Option<u64>;
+// files.rs, scan.rs, image.rs, storage.rs additions
+pub fn files::transfer(from: &str, to: &str, protected: &[PathBuf], done: impl FnOnce(files::End) + Send + 'static) -> Result<(), Fail>; // one side net://, `to` the new file
+pub fn files::cancel_for_rest() -> bool;                           // a Stop by rest mode: the queue goes on with the copy after the wake
+// netqueue.rs (the queue; tests/netcopy runs it)
+pub trait Site { fn target(&self, path, to) -> Result<(String, u64), Fail>; fn guard(&self) -> Vec<PathBuf>; fn wake(&self); }
+pub fn queue() -> MutexGuard<'static, netimg::Queue>; pub fn copy(site: &Arc<impl Site>, path: &str, to: &str) -> Result<bool, Fail>; // true: it waits
+pub fn files::sweep();                                             // parts of transfers that were cut off
+pub fn image::remote(path: &str, time: Duration) -> io::Result<Probe>; // an .exfat through netfs, nothing attached
+pub fn storage::fat32(path: &str) -> bool;                         // the volume holding path is msdosfs
 pub fn files::uses(prefix: &str) -> bool;                          // the running job's from or to is at or under prefix
 pub fn scan::package_at(path: &str) -> Option<scan::Package>;      // any .pkg, local or virtual
 
@@ -1617,13 +1692,27 @@ answers, and two copies would scan at once. The install fails and its marker mea
   package rows, wakes the scan.
 - `GET|HEAD /pkg/<token>/<name>` (loopback only): the running install's `.pkg` for the console installer (see Install).
 - Network storages (`src/netfs/store.rs`, `flink.rs`; every one is reachable from the LAN, like the rest): `GET /api/network`
-  -> `{storages: [{id, name, protocol, host, port, user, has_pass, packages, online, error, checked, free, pkgs}], pairing:
+  -> `{storages: [{id, name, protocol, host, port, user, has_pass, packages, online, error, checked, free, pkgs, imgs}], pairing:
   null|{address, check, state: connecting|waiting|done|denied|failed|cancelled, error, id}}` (never a password or FLINK
   secret); `POST /api/network/save` `{id?, name, protocol: smb|ftp|nfs, host, port, user, pass?, packages}` -> 200 `{id}`,
   400 bad field or type (`pass` absent or null keeps the saved one for the same server), 404 unknown id, 409 at 9 storages or
   while in use (a Dump Forge entry takes only `name` and `packages`); `POST /api/network/pair` `{host, port?}` -> 202, 400 bad or
   non-local address, 409 while one runs or at 9 storages; `POST /api/network/pair/cancel` -> 204; `POST /api/network/forget`
-  (body the id) -> 204, 404, 409 in use; `POST /api/network/refresh` -> 204 (reconnect all, rescan packages).
+  (body the id) -> 204, 404, 409 in use; `POST /api/network/refresh` -> 204 (reconnect all, rescan packages and images).
+- Network images (see there): `GET /api/network/images` -> `{storages: [{id, name, protocol, online, folder, free, scanning, cut, error}],
+  images: [{path, name, size, mtime, storage, storage_name, protocol, title_id, title_name, version, probed, local}], local: [{path,
+  name, size, title_id, title_name, version, drive, on}], destinations: [{mount, label, kind, free, total, folder, fat32}],
+  reserve, job}`: `probed` false = the title inside is not read yet; `images[].local` = the library's `.exfat` image of the same file name
+  (any case), else of the same title id, else null; `local` = the library's `.exfat` images, duplicates too; `on` = the
+  storages listing that file name; `destinations[].folder` null = no scan path there; `job` as `GET /api/files/job`.
+  `POST /api/network/copy` `{path, to}`: a listed `images[].path` to a `destinations[].mount`, or a `local[].path` to a
+  storage's id -> 204 started, 202 queued; 400 bad body; 404 an image, drive or storage that is not listed; 409 with the reason (the same
+  copy runs or waits, rest mode, the name exists, no space, no scan path or packages folder, excluded by Scan rules, FAT32, an eject);
+  503 when the storage is offline or turns out unreachable; 500 when the folder or thread can't be made. Progress and Stop are the Files job's.
+- `GET /api/network/images` also has `queue`: `[{id, path, to, file, size, error}]`, and `paused`: `[{part, path, to, file, size,
+  done}]`. `POST /api/network/unqueue`, body an id -> 204, 404 not there any more, 400 not a number. `POST
+  /api/network/discard`, body a `part` -> 204, 404 no such paused copy or it runs. A transfer's job also has `keeps` (a Stop
+  keeps what was copied) and `kept` (it was).
 - `POST /api/ntfs/write` `{vol, on}` -> 204; 404 unknown volume; 409 with the reason (dirty volume, a Files job uses it).
 - `/api/state` `drives` lists the local drives, then `store::drives()` (kind `net`: `protocol`, `online`; kind `ntfs`:
   `writable`, `dirty`, `reason`, `ejectable` true). `GET /api/install` rows include the network packages (deduped by path);
@@ -1680,8 +1769,8 @@ each release carries `payloads.json` (a custom repository, `https://github.com/q
 
 ## Build and check
 `cargo check --workspace --locked --target x86_64-unknown-freebsd` (fast, host; CI runs it with `RUSTFLAGS=-Dwarnings`). The main
-crate builds only for the PS5 target, so it has no tests; the pkg crate's crypto tests run on the host:
-`cargo test -p kraken-mount-pkg --locked`. CI (`check` job) also runs `node --check` on the scripts of the built page (both `<script>` blocks extracted into one file).
+crate builds only for the PS5 target, so it has no `cargo test`; `src/netimg.rs` is std only and tests on the host (`rustc --test`, see AGENTS.md); the pkg crate's crypto tests and the SMB client's run on the host:
+`cargo test -p kraken-mount-pkg -p ps5-dump-forge-smb --locked`. CI (`check` job) also runs `node --check` on the scripts of the built page (both `<script>` blocks extracted into one file).
 Texts live outside the code, one JSON file per language: `locales/ui/` (the web page) and `locales/toasts/` (`include_str!` in `src/i18n.rs`),
 `en.json` being the source of the keys. `locales/build.py` fails on a bad file, an unknown or repeated key, an empty text, `{name}` placeholders
 that differ from English, or `LANGS` / `UI_LANGS` / `locales/ui` naming different languages; a missing text is only listed and shows in English.

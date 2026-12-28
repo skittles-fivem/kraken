@@ -1,0 +1,31 @@
+# Runs the real network copy code (src/files.rs, src/netfs*, src/netimg.rs, src/scan.rs, ...) on a Linux host
+# against a private samba server: see src/lib.rs. Not a member of the root workspace.
+[package]
+name = "netcopy-tests"
+version = "0.0.0"
+edition = "2021"
+publish = false
+license = "GPL-3.0-or-later"
+
+[workspace]
+
+[lib]
+doctest = false
+
+# The same crates and revision as the main crate.
+[dependencies]
+kraken-mount-pkg = { path = "../../crates/kraken-mount-pkg" }
+libc = "0.2.187"
+serde_json = "1"
+ps5-dump-forge-pfs = { git = "https://github.com/quer3q/ps5-dump-forge", rev = "c3566bd1a29d013b6e4aade0fe132d04cb3fcc90" }
+ps5upload-fpkg = { git = "https://github.com/quer3q/ps5-dump-forge", rev = "c3566bd1a29d013b6e4aade0fe132d04cb3fcc90" }
+ps5-dump-forge-smb = { path = "../../vendor/ps5-dump-forge-smb" }
+ps5-dump-forge-ftp = { git = "https://github.com/quer3q/ps5-dump-forge", rev = "c3566bd1a29d013b6e4aade0fe132d04cb3fcc90" }
+ps5-dump-forge-nfs = { git = "https://github.com/quer3q/ps5-dump-forge", rev = "c3566bd1a29d013b6e4aade0fe132d04cb3fcc90" }
+ps5-dump-forge-flink = { git = "https://github.com/quer3q/ps5-dump-forge", rev = "c3566bd1a29d013b6e4aade0fe132d04cb3fcc90" }
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3

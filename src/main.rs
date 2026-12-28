@@ -16,6 +16,8 @@ mod launch;
 mod memo;
 mod net;
 mod netfs;
+mod netimg;
+mod netqueue;
 mod ps4fake;
 mod register;
 mod scan;

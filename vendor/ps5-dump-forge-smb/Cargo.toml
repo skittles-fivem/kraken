@@ -1,0 +1,17 @@
+# ps5-dump-forge v0.7.1 (c3566bd1a29d013b6e4aade0fe132d04cb3fcc90), crates/ps5-dump-forge-smb, plus (marked
+# "kraken-mount" in the code): `Session::open_write` (and `Open::Write`), which opens a file that is there, to go on with a
+# cut-off upload; large reads and writes as several requests at once (`Conn::pieces`); a connection that had an I/O error is given up.
+# Drop this copy once upstream has it.
+[package]
+name = "ps5-dump-forge-smb"
+description = "A small blocking SMB2 client: NTLMv2 or guest"
+edition = "2024"
+license = "GPL-3.0-or-later"
+version = "0.7.1"
+publish = false
+
+[dependencies]
+getrandom = "0.4"
+hmac = "0.13"
+md-5 = "0.11"
+sha2 = "0.11"

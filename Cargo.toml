@@ -26,7 +26,7 @@ ps5-dump-forge-pfs = { git = "https://github.com/quer3q/ps5-dump-forge", rev = "
 ps5upload-fpkg = { git = "https://github.com/quer3q/ps5-dump-forge", rev = "c3566bd1a29d013b6e4aade0fe132d04cb3fcc90" }
 # Network storages (src/netfs): ps5-dump-forge's own SMB2, FTP and NFS clients and its FLINK protocol
 # (pairing with a Dump Forge), same commit as the readers.
-ps5-dump-forge-smb = { git = "https://github.com/quer3q/ps5-dump-forge", rev = "c3566bd1a29d013b6e4aade0fe132d04cb3fcc90" }
+ps5-dump-forge-smb = { path = "vendor/ps5-dump-forge-smb" } # the same commit with additions, see its Cargo.toml
 ps5-dump-forge-ftp = { git = "https://github.com/quer3q/ps5-dump-forge", rev = "c3566bd1a29d013b6e4aade0fe132d04cb3fcc90" }
 ps5-dump-forge-nfs = { git = "https://github.com/quer3q/ps5-dump-forge", rev = "c3566bd1a29d013b6e4aade0fe132d04cb3fcc90" }
 ps5-dump-forge-flink = { git = "https://github.com/quer3q/ps5-dump-forge", rev = "c3566bd1a29d013b6e4aade0fe132d04cb3fcc90" }

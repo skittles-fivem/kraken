@@ -310,6 +310,10 @@ fn listed(e: &Value) -> Option<Entry> {
 /// The hidden name a new file is written under, renamed to `rel` once complete: the peer keeps
 /// a created file only once renamed (an unrenamed one goes 60 s after its session ends).
 fn part_name(rel: &str) -> String {
+    // An image transfer's own hidden file: a name files::sweep can tell, not a second suffix it does not know.
+    if let Some(p) = crate::netimg::peer_name(rel) {
+        return p;
+    }
     match rel.rsplit_once('/') {
         Some((dir, name)) => format!("{dir}/.{name}.kraken-part"),
         None => format!(".{rel}.kraken-part"),
