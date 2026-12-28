@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
-const RELEASE_URL: &str = "https://api.github.com/repos/quer3q/kraken-mount/releases/latest";
+const RELEASE_URL: &str = "https://api.github.com/repos/skittles-fivem/kraken/releases/latest";
 const ASSET: &str = "kraken-mount.elf";
 const MAX: usize = 32 << 20;
 const ELFLDR: ([u8; 4], u16) = ([127, 0, 0, 1], 9021);

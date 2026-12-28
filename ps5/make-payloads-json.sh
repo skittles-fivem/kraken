@@ -11,7 +11,7 @@
 #   https://github.com/<owner>/<repo>/releases/latest/download/payloads.json
 #
 # The version is Cargo.toml's (the release job checks the tag against it) and the ELF must be
-# named kraken-mount.elf, the release asset. Env: GITHUB_REPOSITORY (default quer3q/kraken-mount)
+# named kraken-mount.elf, the release asset. Env: GITHUB_REPOSITORY (default skittles-fivem/kraken)
 # names the repository the download URL points into; PAYLOADS_DATE (default: today, UTC) is
 # `last_update`.
 #
@@ -37,7 +37,7 @@ asset=kraken-mount.elf
 [[ $(basename "$elf") == "$asset" ]] ||
   { echo "make-payloads-json.sh: $elf is not named $asset" >&2; exit 1; }
 
-repo=${GITHUB_REPOSITORY:-quer3q/kraken-mount}
+repo=${GITHUB_REPOSITORY:-skittles-fivem/kraken}
 [[ $repo =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] ||
   { echo "make-payloads-json.sh: odd repository '$repo'" >&2; exit 1; }
 date=${PAYLOADS_DATE:-$(date -u +%F)}
@@ -60,7 +60,7 @@ printf '%s\n' \
   '      "description": "Plays PS5 games from the internal SSD and USB drives (debug FPKG .pkg files and game folders) without installing them, or installs FPKGs through the console installer. The web UI opens on port 8097.",' \
   '      "category": "Utilities & Tools",' \
   "      \"checksum\": \"$sha\"," \
-  '      "author": "quer3q",' \
+  '      "author": "quer3q, skittles-fivem",' \
   "      \"source\": \"https://github.com/$repo\"," \
   "      \"details_url\": \"https://github.com/$repo#readme\"" \
   '    }' \

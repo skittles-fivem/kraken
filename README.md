@@ -1,5 +1,9 @@
 <p align="center"><img src="docs/logo.png" width="128" alt="Kraken Mount"></p>
 
+> A modified version of **[quer3q/kraken-mount](https://github.com/quer3q/kraken-mount)** v0.6.4, changed since
+> 28 December 2026: network images (copy both ways, a queue, and copies that go on where they stopped). It updates
+> itself from this repository, not from the original. Please report its problems here, not there.
+
 Runs on a jailbroken PS5 and mounts games from the internal SSD, the M.2 drive and USB drives: each game gets
 its own home-screen tile without being installed. It reads debug FPKG (`.pkg`), game folders (plain, or packed
 into `zstd` or `LZ4` asset packs) and `exfat`, `ffpkg`, `ffpfs` and `ffpfsc` images. PS4 games work too: game
@@ -29,7 +33,7 @@ folders, images and fake-signed `.pkg` files.
 
 ## Download and run
 
-- **Load it**: download `kraken-mount.elf` from [Releases](https://github.com/quer3q/kraken-mount/releases)
+- **Load it**: download `kraken-mount.elf` from [Releases](https://github.com/skittles-fivem/kraken/releases)
   and send it to elfldr's port 9021 (`nc -w 3 <ps5-ip> 9021 < kraken-mount.elf`) or load it with
   payload-manager. The ELF you send saves a slim copy of itself and its bundled files under
   `/data/krakenmount/`, starts that copy and exits, so the copy that keeps running is the one the tile
@@ -47,7 +51,7 @@ folders, images and fake-signed `.pkg` files.
 - **Open the UI** from the "Kraken Mount" home-screen tile, or in any browser on the same network:
   `http://<ps5-ip>:8097`.
 - **Keep it updated with [ps5-payload-manager](https://github.com/itsPLK/ps5-payload-manager)**: add
-  `https://github.com/quer3q/kraken-mount/releases/latest/download/payloads.json` as a custom
+  `https://github.com/skittles-fivem/kraken/releases/latest/download/payloads.json` as a custom
   repository. Each published release carries that catalog (the `.elf` and its SHA-256, which the manager
   checks on every download); `latest` is the newest release that is not a pre-release. Kraken Mount's own
   **Update** does not change the manager's copy: if the manager loads Kraken Mount at boot, it starts the

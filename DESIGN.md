@@ -531,7 +531,7 @@ installed; a hand-placed file is first moved to `/data/krakenmount/libSceAmpr.sp
 outside `ampr/`). HTTPS goes through the console's sceHttp/sceSsl with 4 built-in root CAs
 (from SMP).
 Self-update (`src/update.rs`): always on, no setting, once per start, on its own thread: GET
-`https://api.github.com/repos/quer3q/kraken-mount/releases/latest` (`main::get_retry`, 3 tries 20 s apart, max 1 MiB;
+`https://api.github.com/repos/skittles-fivem/kraken/releases/latest` (`main::get_retry`, 3 tries 20 s apart, max 1 MiB;
 `main::parse_release` with asset `kraken-mount.elf`), logged `update: latest <tag> (running <v>)` or `update: <error>`
 (no such asset is an error). The release is kept for `/api/state` `update` and `POST /api/self_update` only when its
 `tag_name` is newer than `CARGO_PKG_VERSION` (`main::newer`) and the asset size is > 0.
@@ -1763,7 +1763,7 @@ its embedded assets (a failed asset write leaves the old self copy in place). Th
 Self-update (as Dump Forge): `POST /api/self_update` sends the newer release's `kraken-mount.elf` to elfldr
 (127.0.0.1:9021); that copy, being a stage 2 build, saves its bundle and its own stage 1 as the self copy and hands over to it, and
 stage 1 takes over port 8097 (`web::take_port` asks this one to quit), so the tile starts the new version. ps5-payload-manager updates it too:
-each release carries `payloads.json` (a custom repository, `https://github.com/quer3q/kraken-mount/releases/latest/download/payloads.json`).
+each release carries `payloads.json` (a custom repository, `https://github.com/skittles-fivem/kraken/releases/latest/download/payloads.json`).
 - Requests are capped at 16 KiB: head too large 431, head + Content-Length too large (or overflowing) 413,
   non-numeric Content-Length 400.
 
@@ -1782,12 +1782,12 @@ Full payload: `ps5/build.sh` (Docker); it checks `vendor/ntfs-browser/SHA256SUMS
 (`-O2`, third-party: no `-Werror`) into `target/ps5/shim/ntfsb_*.o` and `ps5/ntfs3g.c` (`-Werror`) against NTFS-3G
 built in the image under `/opt/ntfs-3g`; `ps5/linker.sh` links them.
 Release (`.github/workflows/build.yml`, on a `v*` tag): checkout, the tag must equal `v` + Cargo.toml's version,
-`sha256sum -c SHA256SUMS`, then `ps5/make-payloads-json.sh kraken-mount.elf payloads.json`, and a draft release with
+`sha256sum -c SHA256SUMS`, then `ps5/make-payloads-json.sh kraken-mount.elf payloads.json`, and a published release with
 `kraken-mount.elf`, `SHA256SUMS` and `payloads.json` (not in SHA256SUMS).
 `ps5/make-payloads-json.sh <elf> [out.json]` (default `payloads.json`): the ps5-payload-manager catalog
 (schema: itsPLK/ps5-payload-manager `CUSTOM_REPOSITORIES.md`), top-level `name` "Kraken Mount" and one payload: id
 `kraken-mount`, name `Kraken Mount`, filename `kraken-mount.elf`, url
 `https://github.com/$GITHUB_REPOSITORY/releases/download/v<version>/kraken-mount.elf` (repo default
-`quer3q/kraken-mount`), version `v<Cargo.toml version>`, `last_update` (`PAYLOADS_DATE`, default today UTC), a
-one-line description, category `Utilities & Tools`, checksum = sha256 of the ELF, author `quer3q`, source and
+`skittles-fivem/kraken`), version `v<Cargo.toml version>`, `last_update` (`PAYLOADS_DATE`, default today UTC), a
+one-line description, category `Utilities & Tools`, checksum = sha256 of the ELF, author `quer3q, skittles-fivem`, source and
 details_url. The ELF must be named `kraken-mount.elf`. Written with printf, then parsed back (jq, else `python3 -I`).
