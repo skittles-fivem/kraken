@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # Builds target/ps5/kraken-mount.elf, the PS5 payload, in Docker (toolchain from ps5-dump-forge).
+# --image: only the toolchain image; --no-image: with the image that is there.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 if [[ "${1:-}" != --inside ]]; then
   # The NTFS-3G patch lives in vendor/ntfs-3g: a named build context, the image's own context stays ps5/.
-  docker build --build-context ntfs3g=vendor/ntfs-3g -t kraken-mount-ps5 ps5
+  [[ "${1:-}" == --no-image ]] || docker build --build-context ntfs3g=vendor/ntfs-3g -t kraken-mount-ps5 ps5
+  [[ "${1:-}" != --image ]] || exit 0
   exec docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
     -e CARGO_HOME=/work/target/ps5/cargo -v "$PWD:/work" kraken-mount-ps5 ps5/build.sh --inside
 fi

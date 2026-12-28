@@ -1,9 +1,9 @@
-# Host check (cargo check + UI script syntax), the payload build, and releases: on v* tags, or by hand.
+# Host check (cargo check + UI script syntax), the payload build, and releases.
 name: build
 
 on:
-  # Every push (any branch or tag) runs the check and the build; only v* tags release, and
-  # "Run workflow" on main, which makes the tag of Cargo.toml's version itself.
+  # Every push (any branch or tag) runs the check and the build. A push to main whose Cargo.toml has a version that
+  # isn't released yet releases it, once both passed; so do a v* tag and "Run workflow" on main.
   push:
     branches: ['**']
     tags: ['**']
@@ -36,7 +36,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: host-${{ runner.os }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}
+            tests/netcopy/target
+          key: host-${{ runner.os }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('Cargo.lock', 'tests/netcopy/Cargo.lock') }}
           restore-keys: host-${{ runner.os }}-${{ env.RUSTUP_TOOLCHAIN }}-
       - name: cargo check --workspace
         run: cargo check --workspace --locked --target x86_64-unknown-freebsd
@@ -51,15 +52,11 @@ jobs:
       - name: rustc --test (src/netimg.rs, host)
         run: rustc --test --edition 2021 src/netimg.rs -o "$RUNNER_TEMP/netimg" && "$RUNNER_TEMP/netimg"
       # The real transfer code on the host against a private samba server; root for smbd and /data.
-      - name: cargo test (tests/netcopy, samba)
-        working-directory: tests/netcopy
+      - name: tests/netcopy (samba)
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends samba
-          cargo test --locked
-        env:
-          NETCOPY_REQUIRE_SMBD: 1
-          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo --preserve-env=NETCOPY_REQUIRE_SMBD
+          NETCOPY_TIMES=1 tests/netcopy/run.sh
       - name: locales/build.py (translations)
         run: python3 locales/build.py page "$RUNNER_TEMP/ui.html"
       - name: node --check (src/ui.html scripts)
@@ -80,8 +77,22 @@ jobs:
             target/ps5/cargo/git
           key: payload-cargo-${{ hashFiles('Cargo.lock', 'ps5/Dockerfile') }}
           restore-keys: payload-cargo-
+      # The toolchain image, kept between runs: building it takes longer than fetching it. Its key is all it is made of.
+      - uses: actions/cache@v4
+        id: image
+        with:
+          path: ps5-image.tar.zst
+          key: ps5-image-${{ hashFiles('ps5/Dockerfile', 'ps5/prepare-rust-std.py', 'vendor/ntfs-3g/**') }}
+      - name: toolchain image
+        run: |
+          if [ -f ps5-image.tar.zst ]; then
+            zstd -dc ps5-image.tar.zst | docker load
+          else
+            ./ps5/build.sh --image
+            docker save kraken-mount-ps5 | zstd -T0 -3 -o ps5-image.tar.zst
+          fi
       - name: ps5/build.sh (Docker)
-        run: ./ps5/build.sh
+        run: ./ps5/build.sh --no-image
       - name: sha256
         run: |
           cp target/ps5/kraken-mount.elf .
@@ -96,7 +107,7 @@ jobs:
 
   release:
     name: release
-    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name != 'pull_request' && github.ref == 'refs/heads/main')
     needs: [check, payload]
     runs-on: ubuntu-latest
     permissions:
@@ -116,7 +127,7 @@ jobs:
           TAG=${PUSHED:-v$version}
           [ "$TAG" = "v$version" ] || { echo "tag $TAG is not v$version (Cargo.toml)" >&2; exit 1; }
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            echo "$TAG is released already: raise the version in Cargo.toml and Cargo.lock first" >&2; exit 1
+            echo "::notice::$TAG is released already: raise the version in Cargo.toml and Cargo.lock for a new release"; exit 0
           fi
           sha256sum -c SHA256SUMS
           # The ps5-payload-manager catalog; SHA256SUMS does not list it.

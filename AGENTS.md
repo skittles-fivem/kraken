@@ -83,8 +83,9 @@ sandbox. Web UI on port 8097 (opened from the "Kraken Mount" home-screen tile).
   copy the pure functions into a scratch file, compile with `rustc` on the host and assert on a fake
   directory (done for the cache rebuild logic). `src/netimg.rs` is std only and carries its tests:
   `rustc --test --edition 2021 src/netimg.rs -o /tmp/netimg && /tmp/netimg`. The copy itself:
-  `cargo test --manifest-path tests/netcopy/Cargo.toml --locked`, as root on a throwaway Linux machine with samba (it writes to `/data`;
-  without them it skips, or fails with `NETCOPY_REQUIRE_SMBD=1`). UI script: extract both `<script>` blocks and run `node --check`.
+  `tests/netcopy/run.sh` (as in CI), side by side, as root on a throwaway Linux machine with samba. One after another:
+  `cargo test --manifest-path tests/netcopy/Cargo.toml --locked` (it writes to the machine's own `/data`; without root and samba it
+  skips, or fails with `NETCOPY_REQUIRE_SMBD=1`). UI script: extract both `<script>` blocks and run `node --check`.
 
 ## Rules
 
