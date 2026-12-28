@@ -1781,7 +1781,7 @@ The image takes the PS5 SDK's last release for its prebuilt libc++ and libunwind
 Full payload: `ps5/build.sh` (Docker); it checks `vendor/ntfs-browser/SHA256SUMS` and `vendor/ntfs-3g/SHA256SUMS`, compiles the vendored disk code
 (`-O2`, third-party: no `-Werror`) into `target/ps5/shim/ntfsb_*.o` and `ps5/ntfs3g.c` (`-Werror`) against NTFS-3G
 built in the image under `/opt/ntfs-3g`; `ps5/linker.sh` links them.
-Release (`.github/workflows/build.yml`, on a `v*` tag): checkout, the tag must equal `v` + Cargo.toml's version,
+Release (`.github/workflows/build.yml`, on a `v*` tag, or "Run workflow" on `main`, which makes the tag): checkout, the tag must equal `v` + Cargo.toml's version and have no release yet,
 `sha256sum -c SHA256SUMS`, then `ps5/make-payloads-json.sh kraken-mount.elf payloads.json`, and a published release with
 `kraken-mount.elf`, `SHA256SUMS` and `payloads.json` (not in SHA256SUMS).
 `ps5/make-payloads-json.sh <elf> [out.json]` (default `payloads.json`): the ps5-payload-manager catalog
