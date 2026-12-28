@@ -277,6 +277,7 @@ impl Drop for Nas {
         crate::storage::FREE.store(u64::MAX, SeqCst);
         crate::storage::FAT32.store(false, SeqCst);
         crate::shutdown::SLEEPING.store(false, SeqCst);
+        crate::update::HOLDING.store(false, SeqCst);
         *crate::install::EJECTING.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let _ = std::fs::remove_dir_all(&self.dir);
         wipe();

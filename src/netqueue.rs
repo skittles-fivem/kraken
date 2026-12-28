@@ -24,6 +24,10 @@ pub fn queue() -> MutexGuard<'static, Queue> {
 
 /// Copies `path` to `to` now, or once the running file job is done: then true.
 pub fn copy<S: Site>(site: &Arc<S>, path: &str, to: &str) -> Result<bool, Fail> {
+    // The new version takes over in a moment: the queue would be forgotten, and a running copy would keep it out.
+    if crate::update::holding() {
+        return Err((409, "an update is being installed; copy again when it is done".into()));
+    }
     let (file, size) = site.target(path, to)?;
     if !crate::files::active() && !queue().waiting() {
         return start(site, path, to, 0).map(|()| false);
@@ -90,7 +94,7 @@ fn work<S: Site>(site: &Arc<S>) -> std::io::Result<()> {
             }
             q.list().iter().filter(|x| x.error.is_none()).cloned().collect()
         };
-        if crate::shutdown::stopping() || crate::files::active() {
+        if crate::shutdown::stopping() || crate::files::active() || crate::update::holding() {
             continue;
         }
         // One whose storage is offline (a NAS still waking up), or not looked through again yet, lets the others go first.

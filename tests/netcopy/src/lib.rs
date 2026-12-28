@@ -26,6 +26,6 @@ mod stubs;
 mod tests;
 
 pub(crate) use real::{files, installed, memo, netfs, netimg, netqueue, scan};
-pub(crate) use stubs::{cache, i18n, install, launch, ps4fake, register, shutdown, storage, sys};
+pub(crate) use stubs::{cache, i18n, install, launch, ps4fake, register, shutdown, storage, sys, update};
 
 pub const DATA_DIR: &str = "/data/krakenmount";

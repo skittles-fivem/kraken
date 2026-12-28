@@ -90,6 +90,16 @@ pub mod install {
     }
 }
 
+pub mod update {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    pub static HOLDING: AtomicBool = AtomicBool::new(false);
+
+    pub fn holding() -> bool {
+        HOLDING.load(Ordering::SeqCst)
+    }
+}
+
 pub mod shutdown {
     use std::sync::atomic::{AtomicBool, Ordering};
 

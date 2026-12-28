@@ -1102,7 +1102,7 @@ mounted, registered or changed.
   (202) and starts by itself, in order, about a second after the job before it. Its checks are all made again then; one that
   is refused, or that fails while others wait, stays listed with the reason until it is removed or asked for again. One
   whose storage is offline or not scanned again yet lets those of other storages go first; one that could not start keeps its place. Stop ends only the running copy. One that rest mode stopped (`files::cancel_for_rest`)
-  goes back to the front and goes on after the wake. ponytail: in memory only (50 entries), a restart forgets it.
+  goes back to the front and goes on after the wake. ponytail: in memory only (50 entries), a restart forgets it, so a self-update waits for it (409), and no copy starts while one is installed (`update::holding`).
 - An upload to an SMB storage is refused (409) for a name with `: * ? " < > |` or a dot or space at its end.
 - A lost connection at the very end (the last check and the rename), also one that is refused while the server restarts, is waited out for 90 s (`files::settle`).
 - A finished download wakes the scan, which adds the game to the Library; a finished upload rescans that storage.
@@ -1513,7 +1513,7 @@ answers, and two copies would scan at once. The install fails and its marker mea
   changed, 204; 404 for an invalid or absent library title, 400 for any other body, 409 for any other title
   (pkg, zstd or LZ4 folder) and for `off` on an install whose `app.pkg` carries its own ampr emulator (`ng_forced`).
 - `POST /api/self_update`, body `{"version":"<tag>"}` -> `update::install`: 200 `{}` once the ELF is downloaded
-  and sent to elfldr; 400 for a missing version or one that is not the newer release found at start; 409 while an install runs or is queued, while a Files job runs, while a scan pass still holds `State::work` after a minute (waited for once the hold below is set: the update shows up during the first scan; the soft pass holds off as well), while
+  and sent to elfldr; 400 for a missing version or one that is not the newer release found at start; 409 while an install runs or is queued, while a Files job runs, while network copies are queued (a restart would forget them), while a scan pass still holds `State::work` after a minute (waited for once the hold below is set: the update shows up during the first scan; the soft pass holds off as well), while
   a game runs (checked before the download, and with an install or a Files job again before the send: the new copy's `take_port` would be refused) or another update runs or was sent less than 90 s ago; 503 when elfldr does not
   answer on 127.0.0.1:9021 (1 s connect probe before the download, closed at once); 502 + text when the asset
   is over 32 MiB, the download fails (one try), its length is not the asset size or it is not ELF/SELF

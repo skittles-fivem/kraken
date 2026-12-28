@@ -11,7 +11,7 @@ use serde_json::Value;
 
 use crate::nas::{wait, Nas, FULL_SPEED, LIB, NET};
 use crate::netfs::store;
-use crate::{exfat, files, netfs, netqueue, scan, shutdown, storage};
+use crate::{exfat, files, netfs, netqueue, scan, shutdown, storage, update};
 
 const MB: u64 = 1 << 20;
 const GB: u64 = 1 << 30;
@@ -912,6 +912,29 @@ fn rest_mode_is_no_stop() {
         }
     }
     assert!(files::discard(&kept().part));
+}
+
+/// While an update is installed no copy starts, not one that waited either; when it did not happen, they go on.
+#[test]
+fn no_copy_starts_during_an_update() {
+    let Some(nas) = Nas::start() else { return };
+    let paths: Vec<String> = ["a.exfat", "b.exfat"].iter().map(|n| {
+        noise(&nas.games().join(n), 20 * MB);
+        format!("{NET}/{n}")
+    }).collect();
+    nas.checked();
+    nas.speed(SLOW);
+    ask(&paths, "/data");
+    update::HOLDING.store(true, SeqCst);
+    let (code, why) = netqueue::copy(&Arc::new(Page), &paths[1], "/data").unwrap_err();
+    assert!(code == 409 && why.contains("update"), "{why}");
+    nas.speed(FULL_SPEED);
+    wait("the first copy", 40, || (!files::active()).then_some(()));
+    std::thread::sleep(Duration::from_secs(4));
+    assert!(!files::active() && waiting() == ["b.exfat"], "{:?}", waiting());
+    update::HOLDING.store(false, SeqCst);
+    wait("both copies", 40, || (names(Path::new(LIB)).contains(&"b.exfat".to_string()) && !files::active()).then_some(()));
+    assert!(waiting().is_empty() && same(&nas.games().join("b.exfat"), &Path::new(LIB).join("b.exfat")));
 }
 
 /// A slow line that breaks again and again before 256 MiB went over: an upload gets further all the same.

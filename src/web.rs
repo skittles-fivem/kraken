@@ -1092,7 +1092,12 @@ fn self_update(state: &State, body: &[u8]) -> Reply {
     if crate::files::active() {
         return reply(409, "text/plain", "a file job is running");
     }
-    match crate::update::install(version, &|| state.paused() || crate::install::active() || crate::files::active(), &|| state.work.try_lock().is_ok()) {
+    // The queue is in memory only: the new version would not know of these copies.
+    let copies = || crate::netqueue::queue().waiting();
+    if copies() {
+        return reply(409, "text/plain", "network copies are queued: let them finish or remove them, then update");
+    }
+    match crate::update::install(version, &|| state.paused() || crate::install::active() || crate::files::active() || copies(), &|| state.work.try_lock().is_ok()) {
         Ok(()) => reply(200, "application/json", "{}"),
         Err((code, e)) => reply(code, "text/plain", e),
     }
