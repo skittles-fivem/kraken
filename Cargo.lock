@@ -301,7 +301,7 @@ dependencies = [
 
 [[package]]
 name = "kraken-mount"
-version = "0.7.2"
+version = "0.7.3"
 dependencies = [
  "kraken-mount-pkg",
  "libc",

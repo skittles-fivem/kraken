@@ -528,7 +528,7 @@ logged and retried up to 3 times 20 s apart, then nothing until the next start. 
 loop (fakelib refresh); one update runs at a time. Settings has "Update ampr-emu-ng now"
 (`POST /api/ampr/update`): forced, one attempt, installs the latest stable release whatever is
 installed; a hand-placed file is first moved to `/data/krakenmount/libSceAmpr.sprx.hand` (one backup,
-outside `ampr/`). HTTPS goes through the console's sceHttp/sceSsl with 4 built-in root CAs
+outside `ampr/`). HTTPS goes through the console's sceHttp/sceSsl with the built-in root CAs of `src/ca`, two lists tried in turn (`.github/certs.sh` checks both against GitHub in CI)
 (from SMP).
 Self-update (`src/update.rs`): always on, no setting, at start and every hour after, on its own thread, and at once by `POST /api/check_update` (Settings: "Check for updates"): GET
 `https://api.github.com/repos/skittles-fivem/kraken/releases/latest` (`main::get_retry`, 3 tries 20 s apart, max 1 MiB;
@@ -1440,7 +1440,7 @@ pub fn sync(state: &Arc<web::State>);           // starts the fan thread when re
 pub fn status() -> serde_json::Value;           // GET /api/fan
 pub fn restore_on_stop(s: &Settings);           // before exit: fan_restore_stop and this run wrote -> stock back
 
-// net.rs (blocking GET over sceHttp/sceSsl, 4 pinned root CAs; Err on non-200, sce error or > max bytes)
+// net.rs (blocking GET over sceHttp/sceSsl, pinned root CAs in src/ca; Err on non-200, sce error or > max bytes)
 pub fn https_get(url: &str, max: usize) -> std::io::Result<Vec<u8>>;
 
 // web.rs

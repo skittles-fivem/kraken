@@ -39,6 +39,9 @@ jobs:
             tests/netcopy/target
           key: host-${{ runner.os }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('Cargo.lock', 'tests/netcopy/Cargo.lock') }}
           restore-keys: host-${{ runner.os }}-${{ env.RUSTUP_TOOLCHAIN }}-
+      # Kraken Mount can't update itself when GitHub moves to a root it doesn't have.
+      - name: .github/certs.sh (GitHub's certificates)
+        run: .github/certs.sh
       - name: cargo check --workspace
         run: cargo check --workspace --locked --target x86_64-unknown-freebsd
       # Stage 2's code (handover, embedded assets, gzipped page); the embedded files are empty here.
