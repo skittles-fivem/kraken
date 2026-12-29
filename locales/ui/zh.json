@@ -317,6 +317,7 @@
   "flBmOff": "取消收藏",
   "flBmRemove": "移除收藏 {name}",
   "flRename": "重命名",
+  "flMove": "移动",
   "flMoveTo": "移动到",
   "flCopyTo": "复制到",
   "flMore": "更多",

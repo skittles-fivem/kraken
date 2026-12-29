@@ -317,6 +317,7 @@
   "flBmOff": "Retirer le favori",
   "flBmRemove": "Retirer le favori {name}",
   "flRename": "Renommer",
+  "flMove": "Déplacer",
   "flMoveTo": "Déplacer vers",
   "flCopyTo": "Copier vers",
   "flMore": "Plus",

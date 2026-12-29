@@ -915,8 +915,9 @@ reboot. Not in the game's cache: for a pkg the cache is /app0, so the game would
 
 ## Files (`src/files.rs`, the Files tab; port of ps5-dump-forge's file manager)
 
-Browse, make a folder, and copy / move / unpack / delete as one job at a time (`JOB`; a second start is 409, as is a
-start in rest mode; mkdir and rename stay out of the running job's paths).
+Browse, make a folder, and copy / move / unpack / delete as one job at a time (`JOB`; a second one waits in the queue, see
+"Network images"; a start in rest mode is 409; mkdir and rename stay out of the running job's paths). The card shows percent, bytes, files, speed and time left for
+every job that copies, local ones too.
 Changes only on `/data`, `/mnt/usbN` and `/mnt/extN` (listing too), and only while a drive is mounted there (an
 unplugged `/mnt/usbN` is a folder on the system disk); one entry at a time, no include/exclude here. NTFS volumes and
 network storages (`ntfs://`, `net://`) are served too: see "Network storages and NTFS" for their rules.
@@ -1105,6 +1106,11 @@ mounted, registered or changed.
   is refused, or that fails while others wait, stays listed with the reason until it is removed or asked for again. One
   whose storage is offline or not scanned again yet lets those of other storages go first; one that could not start keeps its place. Stop ends only the running copy. One that rest mode stopped (`files::cancel_for_rest`)
   goes back to the front and goes on after the wake. ponytail: in memory only (50 entries), a restart forgets it, so a self-update waits for it (409), and no copy starts while one is installed (`update::holding`).
+- Jobs of the Files screen use the same queue (`netqueue::job`, `Queued::job`): checked when asked for and again when they start. A job that waits never starts when one before
+  it, whose paths it meets (`Queued::meets`: one changes what the other reads or changes), was stopped, failed or was taken out (`Queue::hold`): it stays listed as `not started`, so
+  a delete or a replace can't go ahead without the copy it counts on. Nor does it pass one that still waits (`Queue::free`). Rest mode puts a stopped job
+  back at the front, and it starts over after the wake; a delete or a job with `replace` is listed as failed instead. A refused start is tried again for a minute (a USB
+  drive comes back a while after the wake). ponytail: paths are compared as text, so one place reached by two names is not seen.
 - An upload to an SMB storage is refused (409) for a name with `: * ? " < > |` or a dot or space at its end.
 - A lost connection at the very end (the last check and the rename), also one that is refused while the server restarts, is waited out for 90 s (`files::settle`).
 - A finished download wakes the scan, which adds the game to the Library; a finished upload rescans that storage.
@@ -1343,6 +1349,7 @@ pub fn files::cancel_for_rest() -> bool;                           // a Stop by 
 // netqueue.rs (the queue; tests/netcopy runs it)
 pub trait Site { fn target(&self, path, to) -> Result<(String, u64), Fail>; fn guard(&self) -> Vec<PathBuf>; fn wake(&self); }
 pub fn queue() -> MutexGuard<'static, netimg::Queue>; pub fn copy(site: &Arc<impl Site>, path: &str, to: &str) -> Result<bool, Fail>; // true: it waits
+pub fn job(site: &Arc<impl Site>, op: &str, from: &str, to: &str, replace: bool) -> Result<bool, Fail>; // a Files job, the same way
 pub fn files::sweep();                                             // parts of transfers that were cut off
 pub fn image::remote(path: &str, time: Duration) -> io::Result<Probe>; // an .exfat through netfs, nothing attached
 pub fn storage::fat32(path: &str) -> bool;                         // the volume holding path is msdosfs
@@ -1517,7 +1524,7 @@ answers, and two copies would scan at once. The install fails and its marker mea
   (pkg, zstd or LZ4 folder) and for `off` on an install whose `app.pkg` carries its own ampr emulator (`ng_forced`).
 - `POST /api/check_update` -> `update::check` with one try: 200 `{"update": {version, size} | null}`, 502 + text when GitHub can't be asked or its answer is no release.
 - `POST /api/self_update`, body `{"version":"<tag>"}` -> `update::install`: 200 `{}` once the ELF is downloaded
-  and sent to elfldr; 400 for a missing version or one that is not the newer release found last; 409 while an install runs or is queued, while a Files job runs, while network copies are queued (a restart would forget them), while a scan pass still holds `State::work` after a minute (waited for once the hold below is set: the update shows up during the first scan; the soft pass holds off as well), while
+  and sent to elfldr; 400 for a missing version or one that is not the newer release found last; 409 while an install runs or is queued, while a Files job runs, while file jobs are queued (a restart would forget them), while a scan pass still holds `State::work` after a minute (waited for once the hold below is set: the update shows up during the first scan; the soft pass holds off as well), while
   a game runs (checked before the download, and with an install or a Files job again before the send: the new copy's `take_port` would be refused) or another update runs or was sent less than 90 s ago; 503 when elfldr does not
   answer on 127.0.0.1:9021 (1 s connect probe before the download, closed at once); 502 + text when the asset
   is over 32 MiB, the download fails (one try), its length is not the asset size or it is not ELF/SELF
@@ -1593,8 +1600,9 @@ answers, and two copies would scan at once. The install fails and its marker mea
   `POST /api/files/rename` (body `{"path", "name"}`) 204, 400 a name that is not one plain name, 409 with the
   reason, 500 when the rename fails; `POST /api/files/job` (body
   `{"op": "copy|move|unpack|delete", "from", "to", "replace"}`, `to` empty for delete, `replace` default false)
-  204 once checked, 409 with the reason (see "Files"), 400 bad op or a non-image unpack, 500 when the job thread can't start; `GET /api/files/job` -> the last job or `null`;
-  `POST /api/files/cancel` 204, 409 when none runs.
+  204 once checked and started, 202 once checked and queued, 409 with the reason (see "Files"; the same job runs or waits, an update is installed, the queue is full), 400 bad op or a non-image unpack, 500 when the job thread can't start; `GET /api/files/job` -> the last job or `null`;
+  `GET /api/files/queue` -> the queue (`queue` of `GET /api/network/images`);
+  `POST /api/files/cancel` (body the id of the job to stop, empty: whichever runs) 204, 409 when it does not run.
 - `GET /api/fan` -> `{enabled, current, stock, applied, other, soc, cpu, m2, history, interval}`: `enabled` = the fan
   thread runs; `current` the live target (one GET of `/dev/icc_fan`, null when it fails); `stock` (`fan_stock`, else 91);
   `applied` what this run last wrote (null = none or restored); `other` = current != applied while applied is set;
@@ -1713,7 +1721,7 @@ answers, and two copies would scan at once. The install fails and its marker mea
   storage's id -> 204 started, 202 queued; 400 bad body; 404 an image, drive or storage that is not listed; 409 with the reason (the same
   copy runs or waits, rest mode, the name exists, no space, no scan path or packages folder, excluded by Scan rules, FAT32, an eject);
   503 when the storage is offline or turns out unreachable; 500 when the folder or thread can't be made. Progress and Stop are the Files job's.
-- `GET /api/network/images` also has `queue`: `[{id, path, to, file, size, error}]`, and `paused`: `[{part, path, to, file, size,
+- `GET /api/network/images` also has `queue`: `[{id, op, path, to, file, size, error}]` (`op` null = a copy of this section, else a Files job's: `path` its source, `file` its target, for a delete what goes), and `paused`: `[{part, path, to, file, size,
   done}]`. `POST /api/network/unqueue`, body an id -> 204, 404 not there any more, 400 not a number. `POST
   /api/network/discard`, body a `part` -> 204, 404 no such paused copy or it runs. A transfer's job also has `keeps` (a Stop
   keeps what was copied) and `kept` (it was).

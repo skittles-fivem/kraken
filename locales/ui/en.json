@@ -317,6 +317,7 @@
   "flBmOff": "Remove the bookmark",
   "flBmRemove": "Remove bookmark {name}",
   "flRename": "Rename",
+  "flMove": "Move",
   "flMoveTo": "Move to",
   "flCopyTo": "Copy to",
   "flMore": "More",

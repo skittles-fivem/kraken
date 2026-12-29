@@ -317,6 +317,7 @@
   "flBmOff": "Rimuovi il segnalibro",
   "flBmRemove": "Rimuovi il segnalibro {name}",
   "flRename": "Rinomina",
+  "flMove": "Sposta",
   "flMoveTo": "Sposta in",
   "flCopyTo": "Copia in",
   "flMore": "Altro",

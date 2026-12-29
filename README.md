@@ -60,7 +60,7 @@ folders, images and fake-signed `.pkg` files.
 ## Web UI
 
 The screens are Library, Install, Backports, Storage, Hidden, Files, Fan and Settings. The Hidden screen lists the
-games hidden through the `exclude` setting, with **Unhide**. The Files screen browses the console's folders and makes folders, renames, copies, moves, unpacks and deletes, with refusals for system and mounted paths. Settings > Scan rules browses the scan folders: a switch before each name keeps a folder or file out of the scan or brings it back, even inside an excluded folder (the `include` setting), and a folder can be added as a scan path or a scan path removed.
+games hidden through the `exclude` setting, with **Unhide**. The Files screen browses the console's folders and makes folders, renames, copies, moves, unpacks and deletes, with refusals for system and mounted paths. A job asked for while another runs waits its turn in the queue, and each shows its speed and time left. Settings > Scan rules browses the scan folders: a switch before each name keeps a folder or file out of the scan or brings it back, even inside an excluded folder (the `include` setting), and a folder can be added as a scan path or a scan path removed.
 
 When a game crashes, its game sheet shows the last crash and a **Report** button that builds an issue
 report. Crashes are kept in `/data/krakenmount/crashes.json`.

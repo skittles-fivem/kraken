@@ -317,6 +317,7 @@
   "flBmOff": "Quitar el marcador",
   "flBmRemove": "Quitar el marcador {name}",
   "flRename": "Renombrar",
+  "flMove": "Mover",
   "flMoveTo": "Mover a",
   "flCopyTo": "Copiar a",
   "flMore": "Más",

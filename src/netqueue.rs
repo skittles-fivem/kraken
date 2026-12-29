@@ -1,5 +1,5 @@
-//! The copies between a network storage and the console (DESIGN.md "Network images"): started one after another, tried
-//! again when the connection went. What a copy is and where it goes tells the [`Site`], so tests/netcopy runs all of it.
+//! The copies between a network storage and the console (DESIGN.md "Network images") and the jobs of the Files screen:
+//! started one after another, the copies tried again when the connection went. What a copy is and where it goes tells the [`Site`], so tests/netcopy runs all of it.
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -38,9 +38,66 @@ pub fn copy<S: Site>(site: &Arc<S>, path: &str, to: &str) -> Result<bool, Fail> 
     if crate::files::status()["to"] == file.as_str() && crate::files::active() {
         return Err((409, "this copy is running".into()));
     }
-    queue().add(path, to, &file, size, None, false).map_err(|m| (409, m.to_string()))?;
+    wait(site, Queued::copy(path, to, &file, size))
+}
+
+fn wait<S: Site>(site: &Arc<S>, x: Queued) -> Result<bool, Fail> {
+    queue().add(x, None, false).map_err(|m| (409, m.to_string()))?;
     work(site).map_err(|e| (500, format!("can't start the queue: {e}")))?;
     Ok(true)
+}
+
+/// Starts a job of the Files screen (see [`crate::files::start`]) now, or once the running one is done: then true.
+pub fn job<S: Site>(site: &Arc<S>, op: &str, from: &str, to: &str, replace: bool) -> Result<bool, Fail> {
+    if crate::update::holding() {
+        return Err((409, "an update is being installed; try again when it is done".into()));
+    }
+    let mut x = Queued::job(op, from, to, replace);
+    if !crate::files::active() && !queue().waiting() {
+        match start_job(site, &x) {
+            // Another one was first.
+            Err((409, _)) if crate::files::active() => {}
+            r => return r.map(|()| false),
+        }
+    }
+    let s = crate::files::status();
+    if s["state"] == "running" && s["op"] == op && s["from"] == from && s["to"] == to {
+        return Err((409, "this is running already".into()));
+    }
+    x.size = crate::files::check_job(op, from, to, replace, &site.guard())?;
+    wait(site, x)
+}
+
+fn start_job<S: Site>(site: &Arc<S>, x: &Queued) -> Result<(), Fail> {
+    let Some(j) = x.job.clone() else { return Err((500, "not a Files job".into())) };
+    let (st, y) = (site.clone(), x.clone());
+    crate::files::start(&j.op.clone(), &x.path, &x.to, j.replace, &site.guard(), move |end| {
+        let (why, what) = match end {
+            End::Done => return st.wake(),
+            // Rest mode stopped it: it starts over after the wake. Not one that removes or replaces: only the user does that again.
+            _ if (end == End::Stopped { rest: true } || crate::shutdown::sleeping()) && !j.replace && j.op != "delete" => {
+                let _ = queue().add(y, None, true);
+                let _ = work(&st);
+                return st.wake();
+            }
+            End::Stopped { rest: false } => (None, "was stopped"),
+            End::Stopped { rest: true } => (Some("rest mode stopped it".to_string()), "was stopped"),
+            End::Failed { why, .. } => (Some(why), "failed"),
+        };
+        failed(&y, why, what);
+        st.wake();
+    })
+}
+
+/// `x` ended without being done: what counts on it does not start, and its failure stays visible in the queue when the
+/// next one takes the job's place.
+fn failed(x: &Queued, why: Option<String>, what: &str) {
+    let mut q = queue();
+    let others = q.waiting();
+    q.hold(x, what);
+    if let Some(why) = why.filter(|_| others) {
+        let _ = q.add(x.clone(), Some(why), true);
+    }
 }
 
 /// Starts a copy now. `tries`: how many before it got nowhere.
@@ -51,33 +108,35 @@ fn start<S: Site>(site: &Arc<S>, path: &str, to: &str, tries: u8) -> Result<(), 
         let folder = Path::new(&file).parent().unwrap_or(Path::new("/"));
         std::fs::create_dir_all(folder).map_err(|e| (500, format!("{}: {e}", folder.display())))?;
     }
-    let (st, from, to, f) = (site.clone(), path.to_string(), to.to_string(), file.clone());
+    let (st, to, f) = (site.clone(), to.to_string(), file.clone());
+    let x = Queued::copy(path, &to, &file, size);
     crate::files::transfer(path, &file, &site.guard(), move |end| match end {
         End::Done if f.starts_with("net://") => store::rescan(&to),
         End::Done => st.wake(),
-        End::Stopped { rest: false } => {}
+        End::Stopped { rest: false } => failed(&x, None, "was stopped"),
         End::Failed { why, lost, moved } if !crate::shutdown::sleeping() => {
             let mut q = queue();
             let tries = if moved { 0 } else { tries.saturating_add(1) };
-            if lost && tries < TRIES && q.add(&from, &to, &f, size, None, true).is_ok() {
-                q.again(&f, tries, Instant::now(), true);
+            let again = if lost && tries < TRIES { q.add(x.clone(), None, true).ok() } else { None };
+            if let Some(id) = again {
+                q.again(id, tries, Instant::now(), true);
                 drop(q);
-                log!("files: {from}: goes on when the connection is back");
+                log!("files: {}: goes on when the connection is back", x.path);
                 let _ = work(&st);
-            } else if q.waiting() {
-                // The next one takes the job's place: this one's failure stays visible in the queue.
-                let _ = q.add(&from, &to, &f, size, Some(why), true);
+            } else {
+                drop(q);
+                failed(&x, Some(why), "failed");
             }
         }
         // Rest mode stopped it: it goes on after the wake, before the others.
         End::Stopped { .. } | End::Failed { .. } => {
-            let _ = queue().add(&from, &to, &f, size, None, true);
+            let _ = queue().add(x, None, true);
             let _ = work(&st);
         }
     })
 }
 
-/// Makes sure a thread starts the waiting copies one after another; it ends with the last one.
+/// Makes sure a thread starts what waits, one after another; it ends with the last one.
 fn work<S: Site>(site: &Arc<S>) -> std::io::Result<()> {
     let mut q = queue();
     if q.worked {
@@ -98,18 +157,18 @@ fn work<S: Site>(site: &Arc<S>) -> std::io::Result<()> {
             continue;
         }
         // One whose storage is offline (a NAS still waking up), or not looked through again yet, lets the others go first.
-        let ready = |x: &Queued| {
-            let id = x.storage();
-            store::forgotten(id) || (store::online(id) && (x.file.starts_with("net://") || store::listed(id)))
-        };
+        let ready = |x: &Queued| x.storages().all(|id| {
+            store::forgotten(id) || (store::online(id) && (x.job.is_some() || x.file.starts_with("net://") || store::listed(id)))
+        });
         let now = Instant::now();
-        let Some(x) = waiting.into_iter().find(|x| x.after.is_none_or(|t| t <= now) && ready(x)) else { continue };
+        let Some(x) = waiting.into_iter().find(|x| x.after.is_none_or(|t| t <= now) && queue().free(x.id) && ready(x)) else { continue };
         // Out before it starts: one that fails at once is put back.
         if !queue().remove(x.id) {
             continue;
         }
-        let Err((code, why)) = start(&site, &x.path, &x.to, x.tries) else { continue };
-        if code == 409 && crate::files::landed(&x.file) {
+        let started = if x.job.is_some() { start_job(&site, &x) } else { start(&site, &x.path, &x.to, x.tries) };
+        let Err((code, why)) = started else { continue };
+        if code == 409 && x.job.is_none() && crate::files::landed(&x.file) {
             store::rescan(&x.to);
             site.wake();
             continue;
@@ -120,13 +179,15 @@ fn work<S: Site>(site: &Arc<S>) -> std::io::Result<()> {
             q.back(x);
             continue;
         }
-        let (file, tries) = (x.file.clone(), x.tries.saturating_add(1));
-        if matches!(code, 404 | 500 | 503) && tries < TRIES {
+        let (id, tries) = (x.id, x.tries.saturating_add(1));
+        // A Files job whose source is gone: only a drive that is back a while after the wake may still have it.
+        if matches!(code, 404 | 500 | 503) && tries < if x.job.is_some() && code != 503 { 4 } else { TRIES } {
             q.back(x);
             // 503, the storage does not answer: neither would it for the others.
-            q.again(&file, tries, now, code == 503);
+            q.again(id, tries, now, code == 503);
         } else {
-            let _ = q.add(&x.path, &x.to, &x.file, x.size, Some(why), true);
+            q.hold(&x, "failed");
+            let _ = q.add(x, Some(why), true);
         }
     })?;
     q.worked = true;

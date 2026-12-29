@@ -317,6 +317,7 @@
   "flBmOff": "ブックマークを解除",
   "flBmRemove": "ブックマーク {name} を解除",
   "flRename": "名前を変更",
+  "flMove": "移動",
   "flMoveTo": "移動先",
   "flCopyTo": "コピー先",
   "flMore": "その他",

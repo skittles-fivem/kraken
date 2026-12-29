@@ -317,6 +317,7 @@
   "flBmOff": "북마크 해제",
   "flBmRemove": "북마크 {name} 해제",
   "flRename": "이름 변경",
+  "flMove": "이동",
   "flMoveTo": "이동",
   "flCopyTo": "복사",
   "flMore": "더 보기",

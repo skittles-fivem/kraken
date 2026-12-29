@@ -753,6 +753,11 @@ pub fn cancel() -> bool {
     stop(false)
 }
 
+/// [`cancel`], unless the running job is not `id` any more: the next one in the queue starts by itself.
+pub fn cancel_only(id: u64) -> bool {
+    job().as_ref().is_some_and(|j| j.id == id) && cancel()
+}
+
 /// [`cancel`] by rest mode: a copy that the user did not stop goes on after the wake.
 pub fn cancel_for_rest() -> bool {
     stop(true)
@@ -1819,17 +1824,25 @@ fn cleanup(p: &Path) {
     }
 }
 
-/// Checks, then starts `op` (copy | move | unpack | delete) on a thread; `done` runs when it ends.
+/// Checks, then starts `op` (copy | move | unpack | delete) on a thread; `done` gets how it ended.
 /// `replace`: copy and move go over a target of the same kind (a file replaced, a folder merged).
-pub fn start(op: &str, from: &str, to: &str, replace: bool, protected: &[PathBuf], done: impl FnOnce() + Send + 'static) -> Result<(), Fail> {
-    let op: &'static str = match op {
-        "copy" => "copy",
-        "move" => "move",
-        "unpack" => "unpack",
-        "delete" => "delete",
-        _ => return Err((400, "op: expected copy, move, unpack or delete".into())),
+pub fn start(op: &str, from: &str, to: &str, replace: bool, protected: &[PathBuf], done: impl FnOnce(End) + Send + 'static) -> Result<(), Fail> {
+    let op = known(op)?;
+    launch(op, None, from, to, || plan(op, from, to, replace, protected), done)
+}
+
+fn known(op: &str) -> Result<&'static str, Fail> {
+    ["copy", "move", "unpack", "delete"].into_iter().find(|o| *o == op).ok_or((400, "op: expected copy, move, unpack or delete".into()))
+}
+
+/// The checks of [`start`] for a job that has to wait, which are all made again then; its size when it is one file.
+pub fn check_job(op: &str, from: &str, to: &str, replace: bool, protected: &[PathBuf]) -> Result<u64, Fail> {
+    plan(known(op)?, from, to, replace, protected)?;
+    let size = match crate::netfs::is_virtual(from) {
+        true => crate::netfs::stat(from).ok().filter(|e| !e.dir).map(|e| e.size),
+        false => fs::metadata(from).ok().filter(|m| m.is_file()).map(|m| m.len()),
     };
-    launch(op, None, from, to, || plan(op, from, to, replace, protected), move |_| done())
+    Ok(size.unwrap_or(0))
 }
 
 /// Reserves the one job, plans it and runs it on a thread; `done` gets how it ended (see [`transfer`]).
