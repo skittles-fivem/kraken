@@ -66,6 +66,9 @@ fn root_of(p: &Path) -> Option<PathBuf> {
 
 /// `p` is on a USB or extended drive that is not there now.
 pub fn unplugged(p: &str) -> bool {
+    if let Some(p) = p.strip_prefix("ntfs://") {
+        return !crate::netfs::ntfs::is_there(p.split('/').next().unwrap_or(""));
+    }
     root_of(Path::new(p)).is_some_and(|r| !crate::storage::is_mounted(&r.to_string_lossy()))
 }
 
@@ -697,6 +700,8 @@ struct Job {
     kept: bool,
     /// It would be, on a Stop.
     keeps: bool,
+    /// A move's copy is whole ([`End::Half`]).
+    copied: bool,
 }
 
 /// The running job, or the last one until the next starts. ponytail: one job at a time.
@@ -772,10 +777,9 @@ fn stop(rest: bool) -> bool {
     let running = active();
     if running {
         with(|j| {
-            // The first one counts: shutdown.rs may stop a job on an NTFS drive again after rest mode did.
-            if !j.stopped {
-                (j.rest, j.stopped) = (rest, true);
-            }
+            // The user's Stop counts, before rest mode's or after it.
+            j.rest = rest && (j.rest || !j.stopped);
+            j.stopped = true;
         });
         CANCEL.store(true, Ordering::SeqCst);
     }
@@ -1182,8 +1186,9 @@ fn move_now(from: &Path, to: &Path, way: &Way) -> io::Result<()> {
         Way::Copy(merge) => {
             // Copied in full first; the original goes only after (never a cross-device rename).
             copy_all(from, to, merge, true)?;
+            with(|j| j.copied = true);
             // A Stop as the copy ended keeps both; one during the delete leaves the original partial, the copy whole.
-            cancelled()?;
+            cancelled().map_err(|e| Error::other(format!("copied {} to {}; the original is still there: {e}", from.display(), to.display())))?;
             CANCEL.store(false, Ordering::SeqCst);
             delete(from).map_err(|e| Error::other(format!("copied {} to {}, but deleting the original stopped part way: {e}", from.display(), to.display())))
         }
@@ -1784,6 +1789,8 @@ pub enum End {
     Stopped { rest: bool },
     /// `lost`: the connection went and the copy can go on; `moved`: more of it is safe than when it began.
     Failed { why: String, lost: bool, moved: bool },
+    /// A move to another drive whose copy is whole, but the original is not, or not all, deleted.
+    Half(String),
 }
 
 /// Starts the copy of one image from a network storage to a local drive or back; `to` is the new file. Never over
@@ -1871,7 +1878,7 @@ fn launch(op: &'static str, transfer: Option<&'static str>, from: &str, to: &str
         }
         eject_guard(&paths)?;
         slot.replace(Job { id, op, from: from.into(), to: to.into(), state: "running", done_bytes: 0, total_bytes: 0,
-            done_files: 0, total_files: 0, current: String::new(), error: None, transfer, rate: Default::default(), stopped: false, rest: false, began: 0, kept: false, keeps: false })
+            done_files: 0, total_files: 0, current: String::new(), error: None, transfer, rate: Default::default(), stopped: false, rest: false, began: 0, kept: false, keeps: false, copied: false })
     };
     // Cleared here, not after the plan: a Stop during a long plan still stops the job.
     CANCEL.store(false, Ordering::SeqCst);
@@ -1890,9 +1897,11 @@ fn launch(op: &'static str, transfer: Option<&'static str>, from: &str, to: &str
     let (from, to) = (from.to_string(), to.to_string());
     let spawned = std::thread::Builder::new().name("files".into()).spawn(move || {
         let r = run(&plan);
-        let stopped = job().as_ref().is_some_and(|j| j.stopped);
+        let (stopped, copied) = job().as_ref().map_or((false, false), |j| (j.stopped, j.copied));
         let (state, error) = match &r {
             Ok(()) => ("done", None),
+            // Also after a Stop: what is where has to be told.
+            Err(e) if copied => ("error", Some(e.to_string())),
             // Also when the connection gave up before the Stop was seen.
             Err(e) if e.kind() == ErrorKind::Interrupted || stopped => ("cancelled", None),
             Err(e) => ("error", Some(e.to_string())),
@@ -1906,6 +1915,7 @@ fn launch(op: &'static str, transfer: Option<&'static str>, from: &str, to: &str
         let end = match (&r, &error) {
             (Ok(()), _) => End::Done,
             (Err(_), None) => End::Stopped { rest: job().as_ref().is_some_and(|j| j.rest) },
+            (Err(_), Some(why)) if copied => End::Half(why.clone()),
             (Err(e), Some(why)) => End::Failed {
                 why: why.clone(),
                 lost: crate::netfs::away(e) && crate::netfs::resumable(&to),

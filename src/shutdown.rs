@@ -146,7 +146,7 @@ pub fn release_all(state: &State) {
 fn release(state: &State, usb_only: bool) {
     let what = if usb_only { "rest mode" } else { "shutdown" };
     // A Files job on an NTFS volume stops first (bounded), so no writer meets the released volume.
-    if crate::files::uses("ntfs://") && crate::files::cancel() {
+    if crate::files::uses("ntfs://") && if usb_only { crate::files::cancel_for_rest() } else { crate::files::cancel() } {
         let end = Instant::now() + SLEEP_EXIT_TIMEOUT;
         while crate::files::active() && Instant::now() < end {
             std::thread::sleep(Duration::from_millis(100));

@@ -209,6 +209,10 @@ fn find(id: &str) -> Option<Arc<Vol>> {
     lock(&VOLS).iter().find(|v| v.id == id).cloned()
 }
 
+pub fn is_there(id: &str) -> bool {
+    find(id).is_some()
+}
+
 /// Mounts every NTFS partition of one node: Ok(true) = something is mounted, Ok(false) = no NTFS
 /// here, Err = the node could not be opened (a new drive may need a moment).
 fn probe(node: &str) -> Result<bool, ()> {

@@ -1109,7 +1109,7 @@ mounted, registered or changed.
 - Copies, moves and unpacks of the Files screen use the same queue (`netqueue::job`, `Queued::job`): checked when asked for and again when they start. A delete and
   a job with `replace` never wait (409 while a job runs or waits): one that waited could come after a copy that failed, or hit what took the place meanwhile, and be the end of the only copy.
   Nothing in the queue replaces or deletes but a move's own source, once its copy is whole. Rest mode puts the job it stopped back at the front, and it starts over after the wake.
-  One whose USB or extended drive is not there is tried again for a minute (a drive comes back a while after the wake). A Stop while a start is still checked is final (`files::STOPPED`).
+  A move whose copy was whole by then is listed as failed with what is where (`End::Half`). One whose USB, extended or NTFS drive is not there is tried again for a minute (a drive comes back a while after the wake). A Stop while a start is still checked is final (`files::STOPPED`).
 - An upload to an SMB storage is refused (409) for a name with `: * ? " < > |` or a dot or space at its end.
 - A lost connection at the very end (the last check and the rename), also one that is refused while the server restarts, is waited out for 90 s (`files::settle`).
 - A finished download wakes the scan, which adds the game to the Library; a finished upload rescans that storage.

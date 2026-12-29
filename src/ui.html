@@ -3194,7 +3194,7 @@ function flRow(f, here) {
   return row;
 }
 function renderFiles(d) {
-  if (flStale && !flEdit) { flStale = false; flCache = {}; loadFiles(filesDir); }
+  if (flStale && !flEdit && !flMenu) { flStale = false; flCache = {}; loadFiles(filesDir, true); }
   var list = d && Array.isArray(d.entries) ? d.entries : [], here = d && d.path || '';
   // The focused control's key, so a reload keeps the focus on its row.
   var a = document.activeElement, fk = a && $('files').contains(a) ? a.getAttribute('data-fl') : null;
@@ -3234,11 +3234,13 @@ function flList(dir) {
     return r.json();
   });
 }
-async function loadFiles(dir) {
+// auto: a job ended, nobody asked: not under a name that is being typed or an open menu.
+async function loadFiles(dir, auto) {
   var req = ++filesReq;
   try {
     var d = await flList(dir);
     if (req !== filesReq) return;
+    if (auto && (flEdit || flMenu)) { flStale = true; return; }
     live($('flmsg'), null);
     if ((d.path || '') !== filesDir) { flFilter = ''; $('flfilter').value = ''; }
     filesDir = d.path || '';
@@ -3423,6 +3425,7 @@ $('flfilter').onkeydown = function (e) {
 var flJobGone = null, flJobTimer = null, flJobFirst = true;
 function renderFilesJob() {
   var j = filesJob;
+  if (j && j.state === 'running' && flJobGone === j.id) flJobGone = null; // the payload restarted and counts its jobs again
   if (j && (j.state === 'done' || j.state === 'cancelled') && flJobGone !== j.id && !flJobTimer) {
     var id = j.id;
     flJobTimer = setTimeout(function () { flJobTimer = null; flJobGone = id; renderFilesJob(); }, 4000);
@@ -3483,9 +3486,9 @@ async function pollFilesJob() {
   // One ended: the next in the queue may run already, or have come and gone between two looks.
   // A job started in the Library: the Files screen loads its folder when it opens.
   if ((was && !filesBusy()) || (!first && filesJob && filesJob.id !== old)) {
-    // Not under a name that is being typed: once that is done (renderFiles).
-    if (flEdit) flStale = true;
-    else { flCache = {}; if (!$('files').hidden) loadFiles(filesDir); }
+    // Not under a name that is being typed or an open menu: once that is done (renderFiles).
+    if (flEdit || flMenu) flStale = true;
+    else { flCache = {}; if (!$('files').hidden) loadFiles(filesDir, true); }
     schedule(200);
   }
 }

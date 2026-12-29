@@ -29,7 +29,7 @@ pub fn copy<S: Site>(site: &Arc<S>, path: &str, to: &str) -> Result<bool, Fail> 
         return Err((409, "an update is being installed; copy again when it is done".into()));
     }
     let (file, size) = site.target(path, to)?;
-    if !crate::files::active() && !queue().waiting() {
+    if !crate::files::active() && !queue().busy() {
         return start(site, path, to, 0).map(|()| false);
     }
     if !file.starts_with("net://") && std::fs::symlink_metadata(&file).is_ok() {
@@ -53,7 +53,7 @@ pub fn job<S: Site>(site: &Arc<S>, op: &str, from: &str, to: &str, replace: bool
     if crate::update::holding() {
         return Err((409, "an update is being installed; try again when it is done".into()));
     }
-    if !crate::files::active() && !queue().waiting() {
+    if !crate::files::active() && !queue().busy() {
         match start_job(site, op, from, to, replace) {
             // Another one was first.
             Err((409, _)) if crate::files::active() => {}
@@ -77,6 +77,8 @@ fn start_job<S: Site>(site: &Arc<S>, op: &str, from: &str, to: &str, replace: bo
     crate::files::start(op, from, to, replace, &site.guard(), move |end| {
         match end {
             End::Done | End::Stopped { rest: false } => {}
+            // The copy is there: starting over would only find it in the way.
+            End::Half(why) => failed(&x, why),
             // Rest mode ended it: it starts over after the wake.
             End::Stopped { .. } | End::Failed { .. } if again && (end == End::Stopped { rest: true } || crate::shutdown::sleeping()) => {
                 let _ = queue().add(x, None, true);
@@ -126,7 +128,7 @@ fn start<S: Site>(site: &Arc<S>, path: &str, to: &str, tries: u8) -> Result<(), 
             }
         }
         // Rest mode stopped it: it goes on after the wake, before the others.
-        End::Stopped { .. } | End::Failed { .. } => {
+        End::Stopped { .. } | End::Failed { .. } | End::Half(_) => {
             let _ = queue().add(x, None, true);
             let _ = work(&st);
         }
@@ -159,34 +161,44 @@ fn work<S: Site>(site: &Arc<S>) -> std::io::Result<()> {
         });
         let now = Instant::now();
         let Some(x) = waiting.into_iter().find(|x| x.after.is_none_or(|t| t <= now) && ready(x)) else { continue };
+        // A drive comes back a while after the wake: a minute for that.
+        if x.job.is_some() && x.tries < 4 && [&x.path, &x.to].into_iter().any(|p| crate::files::unplugged(p)) {
+            queue().again(x.id, x.tries + 1, now, false);
+            continue;
+        }
         // Out before it starts: one that fails at once is put back.
-        if !queue().remove(x.id) {
+        if !queue().take(x.id) {
+            queue().started();
             continue;
         }
         let started = match &x.job {
             Some(op) => start_job(&site, op, &x.path, &x.to, false),
             None => start(&site, &x.path, &x.to, x.tries),
         };
+        if started.is_ok() {
+            queue().started();
+        }
         let Err((code, why)) = started else { continue };
         // The user stopped it before it had really begun.
         if code == crate::files::STOPPED {
+            queue().started();
             continue;
         }
         if code == 409 && x.job.is_none() && crate::files::landed(&x.file) {
+            queue().started();
             store::rescan(&x.to);
             site.wake();
             continue;
         }
         let mut q = queue();
+        q.started();
         // Another file job was first, or rest mode began: it stays.
         if crate::files::active() || crate::shutdown::stopping() {
             q.back(x);
             continue;
         }
         let (id, tries) = (x.id, x.tries.saturating_add(1));
-        // A drive comes back a while after the wake.
-        let unplugged = x.job.is_some() && tries < 5 && [&x.path, &x.to].into_iter().any(|p| crate::files::unplugged(p));
-        if unplugged || (tries < TRIES && (code == 503 || (x.job.is_none() && matches!(code, 404 | 500)))) {
+        if tries < TRIES && (code == 503 || (x.job.is_none() && matches!(code, 404 | 500))) {
             q.back(x);
             // 503, the storage does not answer: neither would it for the others.
             q.again(id, tries, now, code == 503);

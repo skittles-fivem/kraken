@@ -985,8 +985,8 @@ fn rest_mode_keeps_the_files_queue() {
         }
         shutdown::SLEEPING.store(true, SeqCst);
         assert!(files::cancel_for_rest());
-        // As shutdown.rs does for a job on an NTFS drive.
-        files::cancel();
+        // As shutdown.rs does again for a job on an NTFS drive.
+        files::cancel_for_rest();
         wait("the job to end", 60, || (!files::active()).then_some(()));
         std::thread::sleep(Duration::from_secs(3));
         assert_eq!(queue(), if stopped { vec!["move:s.bin"] } else { vec!["copy:r.exfat", "move:s.bin"] });
@@ -999,6 +999,51 @@ fn rest_mode_keeps_the_files_queue() {
         fs::rename("/data/t.bin", "/data/s.bin").unwrap();
     }
     assert!(same(&nas.games().join("r.exfat"), Path::new(&to)));
+}
+
+/// The user stops a job that rest mode had stopped, but that still hangs after the wake: that counts.
+#[test]
+fn a_stop_after_the_wake_counts() {
+    let Some(nas) = Nas::start() else { return };
+    noise(&nas.games().join("r.exfat"), SOME);
+    nas.checked();
+    nas.speed(SLOW);
+    assert_eq!(screen("copy", &format!("{NET}/r.exfat"), &format!("{LIB}/r.exfat"), false), Ok(false));
+    part_way();
+    nas.speed(0);
+    shutdown::SLEEPING.store(true, SeqCst);
+    assert!(files::cancel_for_rest());
+    std::thread::sleep(Duration::from_secs(1));
+    shutdown::SLEEPING.store(false, SeqCst);
+    assert!(files::cancel_only(files::status()["id"].as_u64().unwrap()));
+    wait("the job to end", 60, || (!files::active()).then_some(()));
+    nas.speed(FULL_SPEED);
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(queue().is_empty() && !files::active() && names(Path::new(LIB)).is_empty(), "{:?}", queue());
+}
+
+/// Rest mode comes as a move deletes its originals: it is not started over, and what is where is told.
+#[test]
+fn a_move_that_rest_mode_ends_half_way() {
+    let Some(nas) = Nas::start() else { return };
+    let dir = nas.games().join("dir");
+    fs::create_dir(&dir).unwrap();
+    (0..1500).for_each(|i| fs::write(dir.join(format!("{i}")), "x").unwrap());
+    noise(Path::new("/data/s.bin"), MB);
+    let to = format!("{LIB}/dir");
+    assert_eq!(screen("move", &format!("{NET}/dir"), &to, false), Ok(false));
+    assert_eq!(screen("copy", "/data/s.bin", "/data/t.bin", false), Ok(true));
+    wait("the first originals to go", 60, || (names(&dir).len() < 1500).then_some(()));
+    shutdown::SLEEPING.store(true, SeqCst);
+    assert!(files::cancel_for_rest());
+    wait("the move to end", 60, || (!files::active()).then_some(()));
+    let s = files::status();
+    assert!(s["state"] == "error" && s["error"].as_str().unwrap().contains("deleting the original stopped part way"), "{s}");
+    shutdown::SLEEPING.store(false, SeqCst);
+    idle();
+    assert_eq!(queue(), ["!move:dir"]);
+    assert!(netqueue::queue().list()[0].error.as_ref().unwrap().contains("copied"));
+    assert!(names(Path::new(&to)).len() == 1500 && !names(&dir).is_empty() && Path::new("/data/t.bin").exists());
 }
 
 /// The NAS hangs as a job's turn comes, and the user stops it while its checks still wait: it does not come back.

@@ -1103,7 +1103,7 @@ fn self_update(state: &State, body: &[u8]) -> Reply {
         return reply(409, "text/plain", "a file job is running");
     }
     // The queue is in memory only: the new version would not know of these copies.
-    let copies = || crate::netqueue::queue().waiting();
+    let copies = || crate::netqueue::queue().busy();
     if copies() {
         return reply(409, "text/plain", "file jobs are queued: let them finish or remove them, then update");
     }
@@ -1842,7 +1842,7 @@ fn files_cancel(body: &[u8]) -> Reply {
 
 /// What waits for the running file job, and what failed while others waited.
 fn queue_json() -> serde_json::Value {
-    crate::netqueue::queue().list().iter().map(|q| serde_json::json!({"id": q.id, "op": q.job, "path": q.path, "to": q.to,
+    crate::netqueue::queue().all().map(|q| serde_json::json!({"id": q.id, "op": q.job, "path": q.path, "to": q.to,
         "file": q.file, "size": q.size, "error": q.error})).collect()
 }
 

@@ -156,6 +156,8 @@ pub struct Queue {
     next: u64,
     /// A thread works through it.
     pub worked: bool,
+    /// Taken out to be started: between the queue and the running job ([`Queue::take`]).
+    starting: Option<Queued>,
 }
 
 pub const QUEUE_MAX: usize = 50;
@@ -165,7 +167,7 @@ const PAUSE: Duration = Duration::from_secs(15);
 
 impl Queue {
     pub const fn new() -> Queue {
-        Queue { list: Vec::new(), next: 1, worked: false }
+        Queue { list: Vec::new(), next: 1, worked: false, starting: None }
     }
 
     /// At the end, or with `first` before all others; its id. Replaces a failed entry of the same file or job.
@@ -209,6 +211,27 @@ impl Queue {
         let n = self.list.len();
         self.list.retain(|q| q.id != id);
         self.list.len() < n
+    }
+
+    /// Takes an entry out to start it; false when it is not there any more. It is still told ([`Queue::busy`], [`Queue::all`])
+    /// until [`Queue::started`].
+    pub fn take(&mut self, id: u64) -> bool {
+        self.starting = self.list.iter().find(|q| q.id == id).cloned();
+        self.remove(id)
+    }
+
+    pub fn started(&mut self) {
+        self.starting = None;
+    }
+
+    /// Something waits, or is just being started.
+    pub fn busy(&self) -> bool {
+        self.starting.is_some() || self.waiting()
+    }
+
+    /// The one being started, then the list.
+    pub fn all(&self) -> impl Iterator<Item = &Queued> {
+        self.starting.iter().chain(&self.list)
     }
 
     pub fn list(&self) -> &[Queued] {
@@ -290,6 +313,15 @@ mod tests {
         let ids = |i: usize| q.list()[i].storages().map(String::from).collect::<Vec<_>>();
         assert_eq!((ids(0), ids(3)), (vec!["a".to_string()], vec![]));
         assert_eq!(Queued::job("copy", "net://a/x", "net://b/x", 1).storages().collect::<Vec<_>>(), ["a", "b"]);
+        // What is being started is still told of.
+        let first = q.list()[0].id;
+        assert!(q.take(first) && q.busy() && q.list().len() == 3 && q.all().next().unwrap().id == first && !q.take(first));
+        assert_eq!(q.all().count(), 3);
+        let id = q.add(Queued::job("copy", "net://a/x", "/data/x", 1), None, true).unwrap();
+        assert!(q.take(id) && q.all().count() == 4);
+        q.started();
+        assert_eq!(q.all().count(), 3);
+        q.add(Queued::job("copy", "net://a/x", "/data/x", 1), None, true).unwrap();
         // One without a storage makes no other wait.
         let id = q.list()[3].id;
         assert!(q.again(id, 1, Instant::now(), true) && q.list()[0].after.is_none());
