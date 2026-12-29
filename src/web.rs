@@ -1842,12 +1842,12 @@ fn files_cancel(body: &[u8]) -> Reply {
 
 /// What waits for the running file job, and what failed while others waited.
 fn queue_json() -> serde_json::Value {
-    crate::netqueue::queue().list().iter().map(|q| serde_json::json!({"id": q.id, "op": q.job.as_ref().map(|j| &j.op), "path": q.path, "to": q.to,
+    crate::netqueue::queue().list().iter().map(|q| serde_json::json!({"id": q.id, "op": q.job, "path": q.path, "to": q.to,
         "file": q.file, "size": q.size, "error": q.error})).collect()
 }
 
 /// POST /api/files/job, body = {"op": "copy|move|unpack|delete", "from": path, "to": path, "replace": bool}. 204 started;
-/// 202 it waits for the running file job.
+/// 202 it waits for the running file job (never a delete or a replace: 409).
 fn files_job(state: &Arc<State>, body: &[u8]) -> Reply {
     let b = match files_body(body) {
         Ok(b) => b,
@@ -2963,7 +2963,7 @@ fn network_discard(body: &[u8]) -> Reply {
 /// POST /api/network/unqueue, body = the id of a waiting or failed copy or Files job.
 fn network_unqueue(body: &[u8]) -> Reply {
     match String::from_utf8_lossy(body).trim().parse() {
-        Ok(id) if crate::netqueue::queue().give_up(id) => no_content(),
+        Ok(id) if crate::netqueue::queue().remove(id) => no_content(),
         Ok(_) => reply(404, "text/plain", "not in the queue any more"),
         Err(_) => reply(400, "text/plain", "body: expected an id"),
     }

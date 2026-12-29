@@ -974,6 +974,7 @@ button.swatch[aria-checked="true"] { border-color: transparent; box-shadow: none
 .bprow .bpname { flex: 1 1 16rem; min-width: 0; }
 .bprow .bpname b { display: block; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bprow .bpname span { color: var(--muted); font: 1.1rem var(--font-mono); }
+#flwaiting .bpname span, #niwaiting .bpname span { overflow-wrap: anywhere; }
 .bprow code { flex: 2 1 20rem; min-width: 0; color: var(--ink-2); font: 1.1rem var(--font-mono); overflow-wrap: anywhere; }
 .bprow .bpstate { flex: none; min-width: 11rem; text-align: center; padding: var(--space-1) var(--space-2); border-radius: var(--radius-sm); font-size: 1rem; font-weight: 600; background: var(--surface-2); color: var(--muted); }
 .bprow .bpstate.on { background: var(--ok-bg); color: var(--ok); }
@@ -2920,7 +2921,7 @@ $('srup').onclick = function () { if (rulesData && rulesData.parent) loadRules(r
 // Files screen (src/files.rs): one folder per POST /api/files/list ('' = the drives). The Folders tree keeps
 // each trail level's folders in flCache (dropped on every change); one job at a time, polled from GET /api/files/job.
 var filesDir = '', filesData = null, filesReq = 0, filesJob = null, filesTimer = 0;
-var flCache = {}, flFilter = '', flEdit = null, flMenu = null, flPick = null, flDrag = null, flFocus = null, flBm = null;
+var flCache = {}, flFilter = '', flEdit = null, flMenu = null, flPick = null, flDrag = null, flFocus = null, flBm = null, flStale = false;
 var FL_MAX = 9, FL_KEY = 'krakenmount.files.bookmarks';
 // ---- pure helpers (tested in a scratch node file) ----
 function baseName(p) { return p.split('/').filter(Boolean).pop() || ''; }
@@ -3193,6 +3194,7 @@ function flRow(f, here) {
   return row;
 }
 function renderFiles(d) {
+  if (flStale && !flEdit) { flStale = false; flCache = {}; loadFiles(filesDir); }
   var list = d && Array.isArray(d.entries) ? d.entries : [], here = d && d.path || '';
   // The focused control's key, so a reload keeps the focus on its row.
   var a = document.activeElement, fk = a && $('files').contains(a) ? a.getAttribute('data-fl') : null;
@@ -3445,20 +3447,20 @@ function renderFilesJob() {
 var flQueue = [];
 function flWaiting() { return flQueue.some(function (q) { return !q.error; }); }
 function flQueueViews(list) {
-  var kinds = { move: 'flMove', unpack: 'flUnpack', 'delete': 'flDelete' };
+  var kinds = { move: 'flMove', unpack: 'flUnpack' };
   return list.map(function (q) {
-    return { id: q.id, name: baseName(q.op === 'delete' ? q.path : q.file), sub: [q.op === 'delete' ? q.path : niPlace(q.path) + (isRtl() ? ' ← ' : ' → ') + niPlace(q.file)],
+    return { id: q.id, name: baseName(q.file), sub: [q.op ? ltr(q.path + ' → ' + q.file) : niPlace(q.path) + (isRtl() ? ' ← ' : ' → ') + niPlace(q.file)],
       kind: kinds[q.op] ? [t(kinds[q.op])] : [], size: q.size ? fmtSize(q.size) : '', why: q.error || '', err: !!q.error };
   });
 }
 function renderFilesQueue() {
-  var box = $('flwaiting'), had = box.contains(document.activeElement);
+  var box = $('flwaiting'), had = box.contains(document.activeElement) && document.activeElement.getAttribute('data-id');
   $('flqueue').hidden = !flQueue.length;
   niRows(box, flQueueViews(flQueue), t('niUnqueue'), '', function (id) {
     fetch('/api/network/unqueue', { method: 'POST', body: String(id) }).then(pollFilesJob, pollFilesJob);
   });
-  // The focused button went with its row.
-  if (had && !box.contains(document.activeElement) && $('confirm').hidden && !modalOpen()) (box.querySelector('button') || $('flrefresh')).focus();
+  // The rows are new: the focus stays on its job, and never lands on another one's Remove.
+  if (had && !box.contains(document.activeElement) && $('confirm').hidden && !modalOpen()) (box.querySelector('[data-id="' + had + '"]') || $('flrefresh')).focus();
 }
 // Polled once a second while a job runs or waits; the folder reloads when one ends.
 async function pollFilesJob() {
@@ -3477,14 +3479,13 @@ async function pollFilesJob() {
   netJobTick();
   // Two overlapping calls (setView, startFilesJob) must not leave two timer chains.
   clearTimeout(filesTimer);
-  if (filesBusy() || flWaiting()) filesTimer = setTimeout(pollFilesJob, filesBusy() ? 1000 : 2000);
+  if (filesBusy() || flWaiting()) filesTimer = setTimeout(pollFilesJob, 1000);
   // One ended: the next in the queue may run already, or have come and gone between two looks.
   // A job started in the Library: the Files screen loads its folder when it opens.
-  var other = !first && !!filesJob && filesJob.id !== old;
-  if (was ? !filesBusy() || other : other && !filesBusy()) {
-    flCache = {};
-    // Not under a name that is being typed.
-    if (!$('files').hidden && !flEdit) loadFiles(filesDir);
+  if ((was && !filesBusy()) || (!first && filesJob && filesJob.id !== old)) {
+    // Not under a name that is being typed: once that is done (renderFiles).
+    if (flEdit) flStale = true;
+    else { flCache = {}; if (!$('files').hidden) loadFiles(filesDir); }
     schedule(200);
   }
 }

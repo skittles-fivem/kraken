@@ -38,6 +38,9 @@ pub mod storage {
     /// Whether the drive passes for FAT32.
     pub static FAT32: AtomicBool = AtomicBool::new(false);
 
+    /// Whether a drive is at /mnt/usb0 (a plain folder, too).
+    pub static USB: AtomicBool = AtomicBool::new(false);
+
     pub fn fat32(_: &str) -> bool {
         FAT32.load(Ordering::SeqCst)
     }
@@ -54,7 +57,7 @@ pub mod storage {
     }
 
     pub fn mount_points() -> Vec<String> {
-        vec!["/data".into()]
+        vec!["/data".into(), "/mnt/usb0".into()]
     }
 
     pub fn drives() -> Vec<Drive> {
@@ -67,7 +70,7 @@ pub mod storage {
     }
 
     pub fn is_mounted(mount: &str) -> bool {
-        mount == "/data"
+        mount == "/data" || (mount == "/mnt/usb0" && USB.load(Ordering::SeqCst))
     }
 }
 

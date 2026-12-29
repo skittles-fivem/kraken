@@ -26,7 +26,7 @@ one() {
 export -f one
 
 # The longest first, or the last one started would be waited for alone. child_*: run by other tests.
-slow='hung_server|rest_mode|sweep|crash|past_4|outage'
+slow='hung_server|a_stop_during|rest_mode|sweep|crash|past_4|outage'
 all=$("$bin" --list | sed -n 's/: test$//p' | grep -v '::child_')
 list=$( (grep -E "$slow" <<< "$all"; grep -vE "$slow" <<< "$all") | nl -w1 -s' ')
 rc=0

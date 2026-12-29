@@ -163,6 +163,25 @@ pub(crate) fn status_error(status: u32, what: &str) -> io::Error {
     io::Error::new(kind, format!("{what}: {text} (NT status 0x{status:08X})"))
 }
 
+/// kraken-mount: `write_all` that waits for a dead line once. A send that ran out of time after a part of it went is a
+/// short write, no error, and the rest would wait as long again. In small pieces, so a line that is only slow is none.
+fn send_all(tcp: &mut TcpStream, data: &[u8]) -> io::Result<()> {
+    let limit = tcp.write_timeout()?;
+    for mut piece in data.chunks(64 << 10) {
+        while !piece.is_empty() {
+            let t0 = std::time::Instant::now();
+            match tcp.write(piece) {
+                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+                Ok(n) if n < piece.len() && limit.is_some_and(|l| t0.elapsed() >= l) => return Err(io::ErrorKind::TimedOut.into()),
+                Ok(n) => piece = &piece[n..],
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    Ok(())
+}
+
 impl Conn {
     pub(crate) fn new(tcp: TcpStream) -> Conn {
         Conn {
@@ -235,8 +254,8 @@ impl Conn {
         self.hash(&m);
         let len = u32::try_from(m.len()).map_err(|_| bad("a request too large"))?;
         self.line(|c| {
-            c.tcp.write_all(&len.to_be_bytes())?;
-            c.tcp.write_all(&m)
+            send_all(&mut c.tcp, &len.to_be_bytes())?;
+            send_all(&mut c.tcp, &m)
         })?;
         Ok(id)
     }
@@ -917,6 +936,19 @@ mod tests {
             }
         });
         assert_eq!(c.read(1, &[0; 16], 0, &mut vec![0; 512 << 10]).unwrap(), 512 << 10);
+    }
+
+    /// A server that takes nothing any more in the middle of a request is waited for once, not once more for the rest.
+    #[test]
+    fn a_line_that_fills_up_is_waited_for_once() {
+        let mut c = conn(200, |_, _| std::thread::sleep(std::time::Duration::from_secs(9)));
+        let second = std::time::Duration::from_secs(1);
+        c.tcp.set_write_timeout(Some(second)).unwrap();
+        (c.preauth, c.sign_key) = (None, None);
+        let body = vec![0; 64 << 20];
+        let t0 = std::time::Instant::now();
+        assert!(c.send(Req { charge: 1, cmd: 9, tree: 1, body }).is_err());
+        assert!((second..second * 17 / 10).contains(&t0.elapsed()), "{:?}", t0.elapsed());
     }
 
     /// After an error of the line nothing waits on it again.

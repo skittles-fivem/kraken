@@ -871,7 +871,7 @@ fn screen(op: &str, from: &str, to: &str, replace: bool) -> Result<bool, files::
 
 /// The source's or target's name of each entry, with `!` when it failed or is held.
 fn queue() -> Vec<String> {
-    netqueue::queue().list().iter().map(|q| format!("{}{}:{}", if q.error.is_some() { "!" } else { "" }, q.job.as_ref().map_or("net", |j| &j.op), q.path.rsplit('/').next().unwrap())).collect()
+    netqueue::queue().list().iter().map(|q| format!("{}{}:{}", if q.error.is_some() { "!" } else { "" }, q.job.as_ref().map_or("net", |j| j), q.path.rsplit('/').next().unwrap())).collect()
 }
 
 fn idle() {
@@ -897,109 +897,145 @@ fn files_jobs_wait_their_turn() {
     assert!(s["speed"].as_u64().unwrap() > MB && s["eta"].as_u64().is_some() && s["transfer"].is_null(), "{s}");
     assert_eq!(screen("copy", &lib("a.bin"), "/data/out.bin", false), Ok(true));
     assert_eq!(netqueue::copy(&Arc::new(Page), &format!("{NET}/img.exfat"), "/data"), Ok(true));
-    assert_eq!(screen("delete", &lib("a.bin"), "", false), Ok(true));
     assert_eq!(screen("move", "/data/keep.bin", "/data/moved.bin", false), Ok(true));
     let code = |r: Result<bool, files::Fail>| r.unwrap_err().0;
     // Refused as it is asked for, not when its turn comes.
-    assert_eq!(code(screen("delete", &lib("a.bin"), "", false)), 409);
+    assert_eq!(code(screen("copy", &lib("a.bin"), "/data/out.bin", false)), 409);
     assert_eq!(code(screen("copy", &format!("{NET}/big.exfat"), &lib("big.exfat"), true)), 409);
     assert_eq!(code(screen("copy", &lib("nothing"), "/data/x", false)), 404);
     assert_eq!(code(screen("copy", &lib("a.bin"), "/data/a.org", false)), 409);
     assert_eq!(code(screen("burn", &lib("a.bin"), "/data/x", false)), 400);
     assert_eq!(code(screen("burn", &format!("{NET}/img.exfat"), "/data/x", false)), 400);
-    assert_eq!(queue(), ["copy:a.bin", "net:img.exfat", "delete:a.bin", "move:keep.bin"]);
+    assert_eq!(queue(), ["copy:a.bin", "net:img.exfat", "move:keep.bin"]);
     assert_eq!(netqueue::queue().list()[0].size, 5 * MB);
     let id = files::status()["id"].as_u64().unwrap();
     assert!(!files::cancel_only(id + 1) && files::active());
     nas.speed(FULL_SPEED);
     idle();
     assert!(queue().is_empty(), "{:?}", queue());
-    assert_eq!(names(Path::new(LIB)), ["big.exfat", "img.exfat"]);
+    assert_eq!(names(Path::new(LIB)), ["a.bin", "big.exfat", "img.exfat"]);
     assert!(same(Path::new("/data/a.org"), Path::new("/data/out.bin")) && same(&nas.games().join("big.exfat"), Path::new(&lib("big.exfat"))));
     assert!(Path::new("/data/moved.bin").exists() && !Path::new("/data/keep.bin").exists());
 }
 
-/// A delete or a replace that waits for a copy never runs when that copy was stopped, failed or was taken out.
+/// A delete and a replace never wait: they are done at once, or refused while a job runs or waits, whatever becomes of it.
 #[test]
-fn nothing_is_deleted_after_a_copy_that_failed() {
+fn nothing_is_deleted_or_replaced_later() {
     let Some(mut nas) = Nas::start() else { return };
     let (game, mine) = (format!("{NET}/game.exfat"), format!("{LIB}/game.exfat"));
     noise(&nas.games().join("game.exfat"), SOME);
     noise(Path::new("/data/new.exfat"), MB);
-    noise(Path::new("/data/other.bin"), MB);
-    for (how, network) in [("stop", false), ("stop", true), ("kill", false), ("out", false)] {
-        nas.checked();
-        nas.speed(SLOW);
-        if how == "out" {
-            // Something else runs, and the copy only waits.
-            noise(&nas.games().join("first.exfat"), SOME / 2);
-            assert_eq!(screen("copy", &format!("{NET}/first.exfat"), "/data/first.exfat", false), Ok(false));
+    let refused = |when: &str| {
+        for (op, from, to, replace) in [("delete", game.as_str(), "", false), ("copy", "/data/new.exfat", &game, true), ("move", "/data/new.exfat", &game, true)] {
+            let (code, why) = screen(op, from, to, replace).unwrap_err();
+            assert!(code == 409 && why.contains("can't wait"), "{when}: {why}");
         }
-        let waits = how == "out";
-        if network {
-            assert_eq!(netqueue::copy(&Arc::new(Page), &game, "/data"), Ok(waits));
-        } else {
-            assert_eq!(screen("copy", &game, &mine, false), Ok(waits));
-        }
-        assert_eq!(screen("delete", &game, "", false), Ok(true));
-        assert_eq!(screen("copy", "/data/new.exfat", &game, true), Ok(true));
-        assert_eq!(screen("copy", "/data/other.bin", "/data/other2.bin", false), Ok(true));
-        part_way();
-        match how {
-            "stop" => assert!(files::cancel_only(files::status()["id"].as_u64().unwrap())),
-            "kill" => nas.kill(),
-            _ => {
-                let id = netqueue::queue().list()[0].id;
-                assert!(netqueue::queue().give_up(id));
-                nas.speed(FULL_SPEED);
-            }
-        }
-        idle();
-        let why: Vec<String> = netqueue::queue().list().iter().filter_map(|q| q.error.clone()).collect();
-        assert!(why.iter().any(|w| w.contains("not started: the job with game.exfat")), "{how}: {why:?}");
-        if how == "kill" {
-            assert_eq!(queue(), ["!copy:game.exfat", "!delete:game.exfat", "!copy:new.exfat"]);
-            nas.up();
-        } else {
-            assert_eq!(queue(), ["!delete:game.exfat", "!copy:new.exfat"], "{how}");
-        }
-        // What had nothing to do with it went on.
-        assert!(Path::new("/data/other2.bin").exists(), "{how}");
-        std::thread::sleep(Duration::from_secs(3));
-        assert_eq!(fs::metadata(nas.games().join("game.exfat")).unwrap().len(), SOME, "{how}");
-        assert!(!Path::new(&mine).exists());
-        fs::remove_file("/data/other2.bin").unwrap();
-        let left: Vec<u64> = netqueue::queue().list().iter().map(|q| q.id).collect();
-        for id in left {
-            assert!(netqueue::queue().give_up(id));
-        }
-        files::paused().iter().for_each(|p| assert!(files::discard(&p.part)));
-    }
+    };
+    nas.checked();
+    nas.speed(SLOW);
+    // Stopped, with one behind it that goes on.
+    assert_eq!(screen("copy", &game, &mine, false), Ok(false));
+    assert_eq!(screen("copy", "/data/new.exfat", "/data/new2.exfat", false), Ok(true));
+    part_way();
+    refused("while it runs");
+    assert!(files::cancel_only(files::status()["id"].as_u64().unwrap()));
+    wait("the stop", 30, || (files::status()["state"] != "running" || files::status()["to"] != mine.as_str()).then_some(()));
+    idle();
+    assert!(queue().is_empty() && Path::new("/data/new2.exfat").exists(), "{:?}", queue());
+    // Failed, with one that waits for the storage: it is still listed, and so is what waits.
+    assert_eq!(screen("copy", &game, &mine, false), Ok(false));
+    assert_eq!(screen("copy", "/data/new.exfat", &format!("{NET}/new.exfat"), false), Ok(true));
+    part_way();
+    nas.kill();
+    wait("the failure", 60, || (!files::active()).then_some(()));
+    refused("while another waits");
+    assert_eq!(queue(), ["!copy:game.exfat", "copy:new.exfat"]);
+    nas.speed(FULL_SPEED);
+    nas.up();
+    wait("the one that waited", 90, || (nas.games().join("new.exfat").exists() && !files::active()).then_some(()));
+    assert_eq!(queue(), ["!copy:game.exfat"]);
+    assert!(fs::metadata(nas.games().join("game.exfat")).unwrap().len() == SOME && !Path::new(&mine).exists());
+    // With nothing else going on they are done at once.
+    assert_eq!(screen("copy", "/data/new.exfat", &game, true), Ok(false));
+    idle();
+    assert!(same(Path::new("/data/new.exfat"), &nas.games().join("game.exfat")));
+    assert_eq!(screen("delete", &game, "", false), Ok(false));
+    idle();
+    assert!(!nas.games().join("game.exfat").exists());
 }
 
-/// Rest mode ends a copy of the Files screen: it starts over after the wake, and only then comes the delete that waited for it.
+/// Rest mode ends a copy of the Files screen: it starts over after the wake, before the others. One that the user had
+/// stopped by then does not.
 #[test]
 fn rest_mode_keeps_the_files_queue() {
     let Some(nas) = Nas::start() else { return };
-    let (from, to) = (nas.games().join("r.exfat"), format!("{LIB}/r.exfat"));
-    noise(&from, SOME);
-    fs::copy(&from, "/data/r.org").unwrap();
+    let (from, to) = (format!("{NET}/r.exfat"), format!("{LIB}/r.exfat"));
+    noise(&nas.games().join("r.exfat"), SOME);
+    noise(Path::new("/data/s.bin"), MB);
+    for stopped in [true, false] {
+        nas.checked();
+        nas.speed(SLOW);
+        assert_eq!(screen("copy", &from, &to, false), Ok(false));
+        assert_eq!(screen("move", "/data/s.bin", "/data/t.bin", false), Ok(true));
+        part_way();
+        if stopped {
+            // The dead line keeps the job until after the console fell asleep.
+            nas.speed(0);
+            assert!(files::cancel());
+        }
+        shutdown::SLEEPING.store(true, SeqCst);
+        assert!(files::cancel_for_rest());
+        // As shutdown.rs does for a job on an NTFS drive.
+        files::cancel();
+        wait("the job to end", 60, || (!files::active()).then_some(()));
+        std::thread::sleep(Duration::from_secs(3));
+        assert_eq!(queue(), if stopped { vec!["move:s.bin"] } else { vec!["copy:r.exfat", "move:s.bin"] });
+        assert!(!Path::new(&to).exists());
+        nas.speed(FULL_SPEED);
+        shutdown::SLEEPING.store(false, SeqCst);
+        idle();
+        assert!(queue().is_empty(), "{:?}", queue());
+        assert_eq!(Path::new(&to).exists(), !stopped);
+        fs::rename("/data/t.bin", "/data/s.bin").unwrap();
+    }
+    assert!(same(&nas.games().join("r.exfat"), Path::new(&to)));
+}
+
+/// The NAS hangs as a job's turn comes, and the user stops it while its checks still wait: it does not come back.
+#[test]
+fn a_stop_during_the_checks_is_final() {
+    let Some(nas) = Nas::start() else { return };
+    let from = format!("{NET}/c.exfat");
+    noise(&nas.games().join("c.exfat"), MB);
+    noise(Path::new("/data/big.bin"), 700 * MB);
     nas.checked();
-    nas.speed(SLOW);
-    assert_eq!(screen("copy", &format!("{NET}/r.exfat"), &to, false), Ok(false));
-    assert_eq!(screen("delete", &format!("{NET}/r.exfat"), "", false), Ok(true));
-    part_way();
-    shutdown::SLEEPING.store(true, SeqCst);
-    assert!(files::cancel_for_rest());
-    wait("the job to end", 60, || (!files::active()).then_some(()));
-    std::thread::sleep(Duration::from_secs(3));
-    assert_eq!(queue(), ["copy:r.exfat", "delete:r.exfat"]);
-    assert!(from.exists() && !Path::new(&to).exists());
+    assert_eq!(screen("copy", "/data/big.bin", "/data/big2.bin", false), Ok(false));
+    assert_eq!(screen("move", &from, &format!("{LIB}/c.exfat"), false), Ok(true));
+    nas.speed(0);
+    wait("its turn", 20, || (files::active() && files::status()["op"] == "move").then_some(()));
+    assert!(files::cancel_only(files::status()["id"].as_u64().unwrap()));
+    wait("the end of the checks", 50, || (!files::active()).then_some(()));
     nas.speed(FULL_SPEED);
-    shutdown::SLEEPING.store(false, SeqCst);
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(queue().is_empty() && nas.games().join("c.exfat").exists() && names(Path::new(LIB)).is_empty(), "{:?}", queue());
+}
+
+/// A USB drive that is back a while after the wake: the job that needs it is tried again meanwhile.
+#[test]
+fn a_drive_that_comes_back_late() {
+    noise(Path::new("/data/k.bin"), MB);
+    noise(Path::new("/data/big.bin"), 700 * MB);
+    storage::USB.store(true, SeqCst);
+    fs::create_dir_all("/mnt/usb0").unwrap();
+    let to = format!("/mnt/usb0/k-{}.bin", std::process::id());
+    assert_eq!(screen("copy", "/data/big.bin", "/data/big2.bin", false), Ok(false));
+    assert_eq!(screen("copy", "/data/k.bin", &to, false), Ok(true));
+    storage::USB.store(false, SeqCst);
+    wait("the first try", 20, || netqueue::queue().list().first().is_some_and(|q| q.tries == 1 && q.error.is_none()).then_some(()));
+    storage::USB.store(true, SeqCst);
     idle();
-    assert!(queue().is_empty() && !from.exists(), "{:?}", queue());
-    assert!(same(Path::new("/data/r.org"), Path::new(&to)));
+    assert!(queue().is_empty() && same(Path::new("/data/k.bin"), Path::new(&to)), "{:?}", queue());
+    fs::remove_file(&to).unwrap();
 }
 
 /// The NAS is gone for a moment while several copies wait: all go on by themselves, the one that ran first.

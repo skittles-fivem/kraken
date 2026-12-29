@@ -64,6 +64,11 @@ fn root_of(p: &Path) -> Option<PathBuf> {
     roots().into_iter().find(|r| p.starts_with(r))
 }
 
+/// `p` is on a USB or extended drive that is not there now.
+pub fn unplugged(p: &str) -> bool {
+    root_of(Path::new(p)).is_some_and(|r| !crate::storage::is_mounted(&r.to_string_lossy()))
+}
+
 /// Why `p` must not be touched, else None. `change`: deleted or moved (a path at, inside or above
 /// `protected` is refused); otherwise it is written to (only at or inside `protected` is refused).
 /// `protected`: Kraken Mount's mounts and games, built by web.rs.
@@ -767,8 +772,10 @@ fn stop(rest: bool) -> bool {
     let running = active();
     if running {
         with(|j| {
-            j.rest = rest && !j.stopped;
-            j.stopped = true;
+            // The first one counts: shutdown.rs may stop a job on an NTFS drive again after rest mode did.
+            if !j.stopped {
+                (j.rest, j.stopped) = (rest, true);
+            }
         });
         CANCEL.store(true, Ordering::SeqCst);
     }
@@ -1824,6 +1831,9 @@ fn cleanup(p: &Path) {
     }
 }
 
+/// The code of a start that the user stopped while its checks ran.
+pub const STOPPED: u16 = 410;
+
 /// Checks, then starts `op` (copy | move | unpack | delete) on a thread; `done` gets how it ended.
 /// `replace`: copy and move go over a target of the same kind (a file replaced, a folder merged).
 pub fn start(op: &str, from: &str, to: &str, replace: bool, protected: &[PathBuf], done: impl FnOnce(End) + Send + 'static) -> Result<(), Fail> {
@@ -1836,8 +1846,8 @@ fn known(op: &str) -> Result<&'static str, Fail> {
 }
 
 /// The checks of [`start`] for a job that has to wait, which are all made again then; its size when it is one file.
-pub fn check_job(op: &str, from: &str, to: &str, replace: bool, protected: &[PathBuf]) -> Result<u64, Fail> {
-    plan(known(op)?, from, to, replace, protected)?;
+pub fn check_job(op: &str, from: &str, to: &str, protected: &[PathBuf]) -> Result<u64, Fail> {
+    plan(known(op)?, from, to, false, protected)?;
     let size = match crate::netfs::is_virtual(from) {
         true => crate::netfs::stat(from).ok().filter(|e| !e.dir).map(|e| e.size),
         false => fs::metadata(from).ok().filter(|m| m.is_file()).map(|m| m.len()),
@@ -1865,9 +1875,11 @@ fn launch(op: &'static str, transfer: Option<&'static str>, from: &str, to: &str
     };
     // Cleared here, not after the plan: a Stop during a long plan still stops the job.
     CANCEL.store(false, Ordering::SeqCst);
-    let plan = plan().inspect_err(|(code, m)| {
+    let plan = plan().map_err(|(code, m)| {
         log!("files: {op} {from} -> {to} refused ({code}): {m}");
-        *job() = prev;
+        let was = std::mem::replace(&mut *job(), prev);
+        // A Stop while a dead storage was asked: the queue must not try it again.
+        if was.is_some_and(|j| j.id == id && j.stopped && !j.rest) { (STOPPED, format!("stopped; {m}")) } else { (code, m) }
     })?;
     // Rest mode sets sleeping before it cancels: a sleep during the planning is seen here.
     if crate::shutdown::sleeping() {

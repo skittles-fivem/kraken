@@ -916,7 +916,7 @@ reboot. Not in the game's cache: for a pkg the cache is /app0, so the game would
 ## Files (`src/files.rs`, the Files tab; port of ps5-dump-forge's file manager)
 
 Browse, make a folder, and copy / move / unpack / delete as one job at a time (`JOB`; a second one waits in the queue, see
-"Network images"; a start in rest mode is 409; mkdir and rename stay out of the running job's paths). The card shows percent, bytes, files, speed and time left for
+"Network images", but for a delete or a replace, which is 409; a start in rest mode is 409; mkdir and rename stay out of the running job's paths). The card shows percent, bytes, files, speed and time left for
 every job that copies, local ones too.
 Changes only on `/data`, `/mnt/usbN` and `/mnt/extN` (listing too), and only while a drive is mounted there (an
 unplugged `/mnt/usbN` is a folder on the system disk); one entry at a time, no include/exclude here. NTFS volumes and
@@ -1106,11 +1106,10 @@ mounted, registered or changed.
   is refused, or that fails while others wait, stays listed with the reason until it is removed or asked for again. One
   whose storage is offline or not scanned again yet lets those of other storages go first; one that could not start keeps its place. Stop ends only the running copy. One that rest mode stopped (`files::cancel_for_rest`)
   goes back to the front and goes on after the wake. ponytail: in memory only (50 entries), a restart forgets it, so a self-update waits for it (409), and no copy starts while one is installed (`update::holding`).
-- Jobs of the Files screen use the same queue (`netqueue::job`, `Queued::job`): checked when asked for and again when they start. A job that waits never starts when one before
-  it, whose paths it meets (`Queued::meets`: one changes what the other reads or changes), was stopped, failed or was taken out (`Queue::hold`): it stays listed as `not started`, so
-  a delete or a replace can't go ahead without the copy it counts on. Nor does it pass one that still waits (`Queue::free`). Rest mode puts a stopped job
-  back at the front, and it starts over after the wake; a delete or a job with `replace` is listed as failed instead. A refused start is tried again for a minute (a USB
-  drive comes back a while after the wake). ponytail: paths are compared as text, so one place reached by two names is not seen.
+- Copies, moves and unpacks of the Files screen use the same queue (`netqueue::job`, `Queued::job`): checked when asked for and again when they start. A delete and
+  a job with `replace` never wait (409 while a job runs or waits): one that waited could come after a copy that failed, or hit what took the place meanwhile, and be the end of the only copy.
+  Nothing in the queue replaces or deletes but a move's own source, once its copy is whole. Rest mode puts the job it stopped back at the front, and it starts over after the wake.
+  One whose USB or extended drive is not there is tried again for a minute (a drive comes back a while after the wake). A Stop while a start is still checked is final (`files::STOPPED`).
 - An upload to an SMB storage is refused (409) for a name with `: * ? " < > |` or a dot or space at its end.
 - A lost connection at the very end (the last check and the rename), also one that is refused while the server restarts, is waited out for 90 s (`files::settle`).
 - A finished download wakes the scan, which adds the game to the Library; a finished upload rescans that storage.
@@ -1721,7 +1720,7 @@ answers, and two copies would scan at once. The install fails and its marker mea
   storage's id -> 204 started, 202 queued; 400 bad body; 404 an image, drive or storage that is not listed; 409 with the reason (the same
   copy runs or waits, rest mode, the name exists, no space, no scan path or packages folder, excluded by Scan rules, FAT32, an eject);
   503 when the storage is offline or turns out unreachable; 500 when the folder or thread can't be made. Progress and Stop are the Files job's.
-- `GET /api/network/images` also has `queue`: `[{id, op, path, to, file, size, error}]` (`op` null = a copy of this section, else a Files job's: `path` its source, `file` its target, for a delete what goes), and `paused`: `[{part, path, to, file, size,
+- `GET /api/network/images` also has `queue`: `[{id, op, path, to, file, size, error}]` (`op` null = a copy of this section, else copy, move or unpack of the Files screen: `path` its source, `file` its target), and `paused`: `[{part, path, to, file, size,
   done}]`. `POST /api/network/unqueue`, body an id -> 204, 404 not there any more, 400 not a number. `POST
   /api/network/discard`, body a `part` -> 204, 404 no such paused copy or it runs. A transfer's job also has `keeps` (a Stop
   keeps what was copied) and `kept` (it was).

@@ -2,7 +2,6 @@
 //! destination folder of a drive, and a job's speed. std only, so its tests run on the host:
 //! `rustc --test --edition 2021 src/netimg.rs -o /tmp/netimg && /tmp/netimg`.
 use std::collections::VecDeque;
-use std::path::Path;
 use std::time::{Duration, Instant};
 
 /// Kept free on the console's own drive or a USB one: a copy needs the image's size plus this.
@@ -98,13 +97,6 @@ pub fn eta(done: u64, total: u64, speed: u64) -> Option<u64> {
     (speed > 0 && total > 0).then(|| total.saturating_sub(done).div_ceil(speed))
 }
 
-/// What a waiting job of the Files screen does: copy | move | unpack | delete, over what is there when `replace`.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Op {
-    pub op: String,
-    pub replace: bool,
-}
-
 /// A copy, or a job of the Files screen, asked for while another file job ran.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Queued {
@@ -115,10 +107,10 @@ pub struct Queued {
     /// source and its target.
     pub path: String,
     pub to: String,
-    /// The new file: what makes two entries the same copy. A Files job: its target, for a delete what goes.
+    /// The new file: what makes two entries the same copy. A Files job: its target.
     pub file: String,
-    /// None: a copy of the Library's Network section.
-    pub job: Option<Op>,
+    /// copy | move | unpack of the Files screen; None: a copy of the Library's Network section.
+    pub job: Option<String>,
     pub size: u64,
     /// Why it could not be copied; it stays listed until it is removed or asked for again.
     pub error: Option<String>,
@@ -132,30 +124,17 @@ impl Queued {
         Queued { id: 0, place: 0, path: path.into(), to: to.into(), file: file.into(), job: None, size, error: None, tries: 0, after: None }
     }
 
-    pub fn job(op: &str, from: &str, to: &str, replace: bool) -> Queued {
-        let file = if op == "delete" { from } else { to };
-        Queued { job: Some(Op { op: op.into(), replace }), ..Queued::copy(from, to, file, 0) }
+    pub fn job(op: &str, from: &str, to: &str, size: u64) -> Queued {
+        Queued { job: Some(op.into()), ..Queued::copy(from, to, to, size) }
     }
 
     fn same(&self, x: &Queued) -> bool {
         let eq = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
         match (&self.job, &x.job) {
             (None, None) => eq(&self.file, &x.file),
-            (Some(a), Some(b)) => a.op == b.op && eq(&self.path, &x.path) && eq(&self.to, &x.to),
+            (Some(a), Some(b)) => a == b && eq(&self.path, &x.path) && eq(&self.to, &x.to),
             _ => false,
         }
-    }
-
-    /// Whether one of the two changes what the other reads or changes: at, under or above the same path. ponytail: paths
-    /// as text; one place reached by two names (a link, a NAS saved twice) is not seen.
-    fn meets(&self, x: &Queued) -> bool {
-        let near = |a: &str, b: &str| {
-            let (a, b) = (a.to_lowercase(), b.to_lowercase());
-            !a.is_empty() && !b.is_empty() && (Path::new(&a).starts_with(&b) || Path::new(&b).starts_with(&a))
-        };
-        let moves = |q: &Queued| q.job.as_ref().is_some_and(|j| j.op == "move");
-        near(&self.file, &x.file) || near(&self.file, &x.path) || near(&self.path, &x.file)
-            || ((moves(self) || moves(x)) && near(&self.path, &x.path))
     }
 
     /// The ids of the network storages it needs.
@@ -232,38 +211,6 @@ impl Queue {
         self.list.len() < n
     }
 
-    /// `x` did not happen (`why`): what waits after it (from `at` on) and meets it, or meets one of those, does not start
-    /// by itself any more. A delete or a replace may count on the copy before it.
-    fn hold_from(&mut self, at: usize, x: &Queued, why: &str) {
-        let mut undone = vec![x.clone()];
-        for q in self.list.iter_mut().skip(at).filter(|q| q.error.is_none()) {
-            if let Some(u) = undone.iter().find(|u| u.meets(q)) {
-                q.error = Some(format!("not started: the job with {} before it {why}", u.path.rsplit('/').next().unwrap_or("")));
-                undone.push(q.clone());
-            }
-        }
-    }
-
-    pub fn hold(&mut self, x: &Queued, why: &str) {
-        self.hold_from(0, x, why);
-    }
-
-    /// The user takes an entry out.
-    pub fn give_up(&mut self, id: u64) -> bool {
-        let Some(at) = self.list.iter().position(|q| q.id == id) else { return false };
-        let x = self.list.remove(at);
-        if x.error.is_none() {
-            self.hold_from(at, &x, "was taken out of the queue");
-        }
-        true
-    }
-
-    /// Nothing that waits before the entry `id` meets it: it may go first.
-    pub fn free(&self, id: u64) -> bool {
-        let Some(at) = self.list.iter().position(|q| q.id == id) else { return false };
-        !self.list[..at].iter().any(|q| q.error.is_none() && q.meets(&self.list[at]))
-    }
-
     pub fn list(&self) -> &[Queued] {
         &self.list
     }
@@ -332,36 +279,20 @@ mod tests {
         assert_eq!(files(&q), format!("/data/s /data/r {all}"));
     }
 
-    /// A delete never runs when the copy it counts on did not happen.
     #[test]
-    fn what_counts_on_a_job_waits_with_it() {
-        let state = |q: &Queue| q.list().iter().map(|x| if x.error.is_some() { 'x' } else { '.' }).collect::<String>();
-        let fill = |jobs: &[(&str, &str, &str)]| {
-            let mut q = Queue::new();
-            for (op, from, to) in jobs {
-                q.add(Queued::job(op, from, to, false), None, false).unwrap();
-            }
-            q
-        };
-        let ran = Queued::job("copy", "/data/a/Game", "/mnt/usb0/Game", false);
-        let mut q = fill(&[("copy", "/data/a/Game", "/mnt/usb1/Game"), ("delete", "/data/a/game/", ""), ("delete", "/data/a/Game2", ""),
-            ("delete", "/data/a", ""), ("move", "/data/b", "/data/a/b"), ("copy", "/data/c", "/mnt/usb0/c"), ("copy", "/data/b", "/mnt/usb0/b")]);
-        q.hold(&ran, "failed");
-        assert_eq!(state(&q), ".x.xx.x");
-        assert_eq!(q.list()[1].error.as_deref(), Some("not started: the job with Game before it failed"));
-        // The network copy that ran counts as well, and so does one that is taken out; what stands before it does not.
-        let mut q = fill(&[("delete", "/data/x.exfat", "")]);
-        q.hold(&Queued::copy("/data/x.exfat", "n1", "net://n1/games/x.exfat", 1), "was stopped");
-        assert_eq!(state(&q), "x");
-        let mut q = fill(&[("copy", "/data/x", "/data/y"), ("copy", "/data/x", "/data/z"), ("delete", "/data/x", "")]);
-        let ids: Vec<u64> = q.list().iter().map(|x| x.id).collect();
-        assert!(q.free(ids[0]) && q.free(ids[1]) && !q.free(ids[2]));
-        assert!(q.give_up(ids[1]) && !q.give_up(ids[1]));
-        assert_eq!(state(&q), ".x");
-        assert!(q.give_up(ids[2]) && q.add(Queued::job("delete", "/data/x", "", false), None, false).is_ok());
-        assert!(q.add(Queued::job("delete", "/data/X", "", false), None, false).is_err());
-        assert!(q.add(Queued::job("copy", "/data/x", "/data/w", false), None, false).is_ok());
-        assert_eq!(state(&q), "...");
+    fn queue_takes_files_jobs() {
+        let mut q = Queue::new();
+        q.add(Queued::job("copy", "net://a/x", "/data/x", 1), None, false).unwrap();
+        assert!(q.add(Queued::job("copy", "net://a/X", "/data/x", 1), None, false).is_err());
+        assert!(q.add(Queued::job("move", "net://a/x", "/data/x", 1), None, false).is_ok());
+        assert!(q.add(Queued::copy("net://a/x", "/data", "/data/x", 1), None, false).is_ok());
+        assert!(q.add(Queued::job("copy", "/data/y", "/data/z", 1), None, false).is_ok());
+        let ids = |i: usize| q.list()[i].storages().map(String::from).collect::<Vec<_>>();
+        assert_eq!((ids(0), ids(3)), (vec!["a".to_string()], vec![]));
+        assert_eq!(Queued::job("copy", "net://a/x", "net://b/x", 1).storages().collect::<Vec<_>>(), ["a", "b"]);
+        // One without a storage makes no other wait.
+        let id = q.list()[3].id;
+        assert!(q.again(id, 1, Instant::now(), true) && q.list()[0].after.is_none());
     }
 
     use super::*;
