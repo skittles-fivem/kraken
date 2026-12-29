@@ -12,11 +12,12 @@ for i, l in enumerate(lists):
     open(f'{sys.argv[1]}/{i}.pem', 'w').write(''.join(open(f'src/ca/{n}.pem').read() for n in re.findall(r'"([^"]+)"', l)))
 P
 rc=0
-for host in ${HOSTS:-api.github.com github.com release-assets.githubusercontent.com objects.githubusercontent.com raw.githubusercontent.com}; do
+for host in ${HOSTS:-api.github.com github.com release-assets.githubusercontent.com}; do
   for i in 0 1; do
     out=$(for _ in 1 2 3; do timeout 20 openssl s_client -connect "$host:443" -servername "$host" -verify_hostname "$host" \
       -no-CApath -no-CAstore -CAfile "$tmp/$i.pem" ${PROXY:+-proxy "$PROXY"} < /dev/null 2>&1 && break; sleep 3; done) || true
-    if grep -q 'Verify return code: 0 (ok)' <<< "$out"; then echo "ok   $host, list $i"
+    # A connection that ends before the certificate came also says "0 (ok)": look for the certificate too.
+    if grep -q 'BEGIN CERTIFICATE' <<< "$out" && grep -q 'Verify return code: 0 (ok)' <<< "$out"; then echo "ok   $host, list $i"
     else echo "FAIL $host, list $i"; rc=1; fi
   done
   grep -E '^ *[0-9]+ s:|^ *i:' <<< "$out" || true

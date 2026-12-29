@@ -114,6 +114,7 @@ pub fn https_get(url: &str, max: usize) -> io::Result<Vec<u8>> {
 
 /// One GET that trusts `cas`; `no_root` is set when it failed for want of the right one.
 fn get(url: &str, max: usize, cas: &[&[u8]], no_root: &mut bool) -> io::Result<Vec<u8>> {
+    *no_root = false;
     static NET_INIT: Once = Once::new();
     // ponytail: the result is ignored (non-zero when the library is already up); a real failure
     // shows at sceNetPoolCreate.
