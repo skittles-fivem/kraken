@@ -22,7 +22,7 @@ folders, images and fake-signed `.pkg` files.
 - **Network storages**: SMB, FTP and NFS shares and a paired Dump Forge show up in Files, and the packages in a
   folder you pick on them join the Install lists.
 - **Network images**: `.exfat` images in that folder show in the Library's Network section. **Copy to PS5** puts one
-  on the internal SSD or a drive, and **Copy to network** sends one of yours back.
+  on the internal SSD or a drive, **Copy to USB** straight on a USB drive, and **Copy to network** sends one of yours back.
 - **NTFS USB drives**: a built-in NTFS driver reads and writes them, in Files and on the Storage screen.
 - **Backports**: a `backports/<TITLE_ID>` folder is applied at launch, to installed games too.
 - **ampr-emu-ng bundled**, plus the DLC and PlayGo emulators for games that need them and ship none.
@@ -153,7 +153,8 @@ encrypted.
 
 The `.exfat` images in the packages folder show in the Library's Network section, with their size, storage and title id
 when it can be read. **Copy to PS5** copies one to the internal SSD, an M.2 drive or a USB drive, into a folder Kraken
-Mount scans, so the game joins the Library when the copy is done. **Copy to network** sends an `.exfat` image of your
+Mount scans, so the game joins the Library when the copy is done. **Copy to USB**, there while a USB drive is connected, offers the USB
+drives only; nothing goes through the internal SSD. **Copy to network** sends an `.exfat` image of your
 Library to a storage's packages folder, for example when the copy there was deleted. Both show the progress, speed and
 time left, and more than one can be queued. A copy that was stopped goes on later with **Resume** from where it was, and one
 that lost its connection goes on by itself. A copy to an NFS or FTP storage or a Dump Forge can't: it fails, and asking
